@@ -30,7 +30,12 @@ import os
 # Import system modules
 
 import processing
-from qgis.core import QgsVectorLayer, QgsProject, QgsVectorFileWriter, QgsProcessingUtils
+import numpy as np
+from osgeo import gdal
+from PyQt5.QtCore import QMetaType
+from qgis.core import (QgsVectorLayer, QgsProject, QgsVectorFileWriter, QgsProcessingUtils, QgsFeature, QgsField,
+                       QgsFields, QgsGeometry, QgsMemoryProviderUtils, QgsPointXY, QgsRasterIterator,
+                       QgsRasterLayer, QgsWkbTypes)
 from tbk_qgis.tbk.general.tbk_utilities import delete_fields, getVectorSaveOptions, delete_shapefile, run_grass_algorithm
 
 # Substep narration only (file/console at DEBUG); joins the "Simplify & Clean" logger stream
@@ -83,14 +88,30 @@ def post_process(stands_in,
     ########################################
     # --- Vectorize highest trees
 
-    params = {'INPUT_RASTER': h_max_input, 'RASTER_BAND': 1, 'FIELD_NAME': 'VALUE',
-              'OUTPUT': 'TEMPORARY_OUTPUT'}
-    algo_output = processing.run("native:pixelstopoints", params, context=context, feedback=feedback,
-                                 is_child_algorithm=True)
-
-    params = {'INPUT': algo_output["OUTPUT"], 'FIELD': 'VALUE', 'OPERATOR': 2, 'VALUE': '0',
-              'OUTPUT': output_files['stands_highest_tree']}
-    processing.run("native:extractbyattribute", params, context=context, feedback=feedback, is_child_algorithm=True)
+    # (only the pixels > 0; native:pixelstopoints would create a point for every pixel of the raster first)
+    ds = gdal.Open(h_max_input)
+    values = ds.GetRasterBand(1).ReadAsArray()
+    gt = ds.GetGeoTransform()
+    highest = values > 0
+    if ds.GetRasterBand(1).GetNoDataValue() is not None:
+        highest &= values != ds.GetRasterBand(1).GetNoDataValue()
+    crs = QgsRasterLayer(h_max_input, "hmax").crs()
+    fields = QgsFields()
+    fields.append(QgsField("VALUE", QMetaType.Double, "", 20, 8))
+    points = QgsMemoryProviderUtils.createMemoryLayer("highest_tree", fields, QgsWkbTypes.Point, crs)
+    features = []
+    rows, cols = highest.nonzero()
+    # in the order of native:pixelstopoints, which goes through the raster in tiles
+    tile = QgsRasterIterator.DEFAULT_MAXIMUM_TILE_WIDTH
+    order = np.lexsort((cols, rows, cols // tile, rows // tile))
+    for row, col in zip(rows[order].tolist(), cols[order].tolist()):
+        feat = QgsFeature(fields)
+        feat.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(gt[0] + (col + 0.5) * gt[1], gt[3] + (row + 0.5) * gt[5])))
+        feat.setAttributes([float(values[row, col])])
+        features.append(feat)
+    points.dataProvider().addFeatures(features)
+    processing.run("native:savefeatures", {'INPUT': points, 'OUTPUT': output_files['stands_highest_tree']},
+                   context=context, feedback=feedback, is_child_algorithm=True)
 
     ########################################
     # --- Eliminate small polygons

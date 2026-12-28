@@ -361,6 +361,53 @@ def keep_only_specific_fields(layer, fields_to_keep):
     # all_names_after = [field.name() for field in layer.dataProvider().fields()]
 
 
+def eliminate_selected_polygons(layer, feedback=None):
+    """
+    Same as qgis:eliminateselectedpolygons with MODE 2 (largest common boundary) and a memory layer as output, but looks up
+    the selected ids in a set: the original searches a list for every polygon (quadratic run time).
+    """
+    result = QgsMemoryProviderUtils.createMemoryLayer("eliminated", layer.fields(), layer.wkbType(), layer.sourceCrs())
+    selected = set(layer.selectedFeatureIds())
+    to_eliminate, others = [], []
+    for f in layer.getFeatures():
+        (to_eliminate if f.id() in selected else others).append(f)
+    result.dataProvider().addFeatures(others, QgsFeatureSink.FastInsert)
+    result.startEditing()
+
+    # repeat as long as polygons could be merged: some only get a neighbour that way
+    progress = True
+    while progress:
+        progress = False
+        remaining = []
+        while to_eliminate:
+            if feedback is not None and feedback.isCanceled():
+                break
+            f = to_eliminate.pop()
+            geom = f.geometry()
+            engine = QgsGeometry.createGeometryEngine(geom.constGet())
+            engine.prepareGeometry()
+            longest, target_id, target_geom = 0, None, None
+            request = QgsFeatureRequest().setFilterRect(geom.boundingBox()).setNoAttributes()
+            for candidate in result.getFeatures(request):
+                candidate_geom = candidate.geometry()
+                if engine.intersects(candidate_geom.constGet()):
+                    common = geom.intersection(candidate_geom)
+                    if common and common.length() > longest:
+                        longest, target_id, target_geom = common.length(), candidate.id(), candidate_geom
+            if target_id is None:
+                remaining.append(f)
+            elif result.changeGeometry(target_id, target_geom.combine(geom)):
+                progress = True
+            else:
+                raise QgsProcessingException(f"Could not replace geometry of feature with id {target_id}")
+        to_eliminate = remaining
+    if not result.commitChanges():
+        raise QgsProcessingException("Could not commit changes")
+    for f in to_eliminate:
+        result.dataProvider().addFeature(f, QgsFeatureSink.FastInsert)
+    return result
+
+
 def getVectorSaveOptions(format, encoding, only_selected_features=False, in_crs=None, out_crs=None):
     save_options = QgsVectorFileWriter.SaveVectorOptions()
     save_options.driverName = format

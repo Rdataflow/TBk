@@ -27,7 +27,8 @@ import logging
 import os
 import processing
 from qgis.core import QgsVectorLayer, QgsProject, QgsVectorFileWriter, QgsProcessingUtils, QgsWkbTypes, edit
-from tbk_qgis.tbk.general.tbk_utilities import delete_shapefile, delete_geopackage, getVectorSaveOptions, delete_fields
+from tbk_qgis.tbk.general.tbk_utilities import (delete_shapefile, delete_geopackage, getVectorSaveOptions, delete_fields,
+                                               eliminate_selected_polygons)
 
 # Substep narration only (file/console at DEBUG); joins the "Clip to perimeter and eliminate
 # gaps" logger stream set up by tool_clip_and_patch.py, the only caller of these functions.
@@ -150,14 +151,11 @@ def eliminate_gaps(in_shape_path,
     union_layer = QgsVectorLayer(union_tmp_path, "union_tmp", "ogr")
     union_layer.selectByExpression(expression)
 
-    # TODO Does not persist results when writing directly to file
-    param = {'INPUT': union_layer, 'MODE': 2, 'OUTPUT': 'TEMPORARY_OUTPUT'}
-    algo_output = processing.run("qgis:eliminateselectedpolygons", param, context=context, feedback=feedback,
-                                 is_child_algorithm=True)
+    without_gaps = eliminate_selected_polygons(union_layer, feedback)
 
     ctc = QgsProject.instance().transformContext()
     QgsVectorFileWriter.writeAsVectorFormatV3(
-        QgsProcessingUtils.mapLayerFromString(algo_output['OUTPUT'], context), output_shape_path, ctc,
+        without_gaps, output_shape_path, ctc,
         getVectorSaveOptions('GPKG', 'utf-8'))
 
     ########################################

@@ -270,10 +270,7 @@ def eliminate_small_stands(shape_in_path, shape_out_path, min_area_m2, context=N
     log.debug(f"eliminating {layer.selectedFeatureCount()} small stands...")
 
     if layer.selectedFeatureCount() > 0:
-        # MODE 2 = largest common boundary
-        param = {'INPUT': layer, 'MODE': 2, 'OUTPUT': 'TEMPORARY_OUTPUT'}
-        layer = processing.run("qgis:eliminateselectedpolygons", param, context=context, feedback=feedback,
-                               is_child_algorithm=True)["OUTPUT"]
+        layer = eliminate_selected_polygons(layer, feedback)
 
     param = {'INPUT': layer, 'FIELD_NAME': 'area_m2', 'FIELD_TYPE': 1, 'FIELD_LENGTH': 0,
              'FIELD_PRECISION': 0, 'FORMULA': '$area', 'OUTPUT': shape_out_path}

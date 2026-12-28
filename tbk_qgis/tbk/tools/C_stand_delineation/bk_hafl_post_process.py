@@ -36,7 +36,8 @@ from PyQt5.QtCore import QMetaType
 from qgis.core import (QgsVectorLayer, QgsProject, QgsVectorFileWriter, QgsProcessingUtils, QgsFeature, QgsField,
                        QgsFields, QgsGeometry, QgsMemoryProviderUtils, QgsPointXY, QgsRasterIterator,
                        QgsRasterLayer, QgsWkbTypes)
-from tbk_qgis.tbk.general.tbk_utilities import delete_fields, getVectorSaveOptions, delete_shapefile, run_grass_algorithm
+from tbk_qgis.tbk.general.tbk_utilities import (delete_fields, getVectorSaveOptions, delete_shapefile, run_grass_algorithm,
+                                               eliminate_selected_polygons)
 
 # Substep narration only (file/console at DEBUG); joins the "Simplify & Clean" logger stream
 # set up by tool_simplify_and_clean.py, the only caller of post_process().
@@ -134,14 +135,11 @@ def post_process(stands_in,
     # Execute Eliminate
     log.debug("eliminating small polygons...")
 
-    # Does not persist results when writing directly to file
-    param = {'INPUT': stand_boundaries_layer, 'MODE': 2, 'OUTPUT': 'memory:'}
-    algo_output = processing.run("qgis:eliminateselectedpolygons", param, context=context, feedback=feedback,
-                                 is_child_algorithm=True)
+    reduced = eliminate_selected_polygons(stand_boundaries_layer, feedback)
 
     ctc = QgsProject.instance().transformContext()
     QgsVectorFileWriter.writeAsVectorFormatV3(
-        QgsProcessingUtils.mapLayerFromString(algo_output['OUTPUT'], context), tmp_files['reduced'], ctc,
+        reduced, tmp_files['reduced'], ctc,
         getVectorSaveOptions('GPKG', 'utf-8'))
 
     ########################################
@@ -219,10 +217,7 @@ def post_process(stands_in,
     # Execute Eliminate
     log.debug("eliminating small polygons...")
 
-    # Does not persist results when writing directly to file
-    param = {'INPUT': tmp_simplified_layer, 'MODE': 2, 'OUTPUT': 'memory:'}
-    algo_output = processing.run("qgis:eliminateselectedpolygons", param, context=context, feedback=feedback,
-                                 is_child_algorithm=True)
+    algo_output = {'OUTPUT': eliminate_selected_polygons(tmp_simplified_layer, feedback)}
 
     # QgsVectorFileWriter.writeAsVectorFormatV3(algo_output['OUTPUT'], tmp_files['reduced_final'], ctc,
     #                                           getVectorSaveOptions('GPKG', 'utf-8'))

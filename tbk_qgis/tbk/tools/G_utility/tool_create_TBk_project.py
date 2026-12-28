@@ -202,8 +202,12 @@ class TBkCreateProject(TBkProcessingAlgorithmToolG):
 
         # --- Auto-detect related raster files
         folder = vhm_10m.parent
+        # label points: of the regions (Generate BK with regions, see _write_label_points_vrt) or next to vhm_10m
+        vhm_10m_points = result_dir / "bk_process" / "VHM_10m_points.vrt"
+        if not vhm_10m_points.exists():
+            vhm_10m_points = folder / "VHM_10m_points.gpkg"
         files = {
-            "vhm_10m_points": folder / "VHM_10m_points.gpkg",
+            "vhm_10m_points": vhm_10m_points,
             "vhm_150cm": folder / "VHM_150cm.tif",
             "vhm_detail": folder / "VHM_detail.tif",
             "coniferous_raster": folder / "MG_10m.tif",

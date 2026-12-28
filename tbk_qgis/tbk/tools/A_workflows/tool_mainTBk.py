@@ -640,6 +640,13 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
             _mark_step_output_done(diff_mosaic, feedback)
             wf_log(f"<- mosaic diff_hdom_vhm.tif done ({str(timedelta(seconds=round(time.time() - step_start)))})")
 
+        # --- VHM 10m label points of all regions as one layer (bk_process/VHM_10m_points.vrt, where
+        # TBkCreateProject expects it)
+        if has_regions:
+            _write_label_points_vrt(
+                [os.path.join(r, 'base_data_preprocessed', REGION_LABEL_POINTS) for r in region_root_dirs],
+                os.path.join(bk_process_dir, "VHM_10m_points.vrt"))
+
         # *************************************** #
         # ---   ***  TBk Attributierung    *** ---#
         # *************************************** #
@@ -1231,8 +1238,9 @@ def _process_region(job, parameters, context, feedback, log_line):
         region_log(f"Skipped coniferous proportion, file already exists (overwrite = False)")
 
     # --- hdom/VHM difference raster per region (on a VRT window of vhm_10m: same grid as the
-    # full raster, label points go to regions/<R>/base_data_preprocessed instead of a
-    # CH-wide cache next to vhm_10m), masked to the region perimeter for the mosaic
+    # full raster), masked to the region perimeter for the mosaic. The label points go to
+    # regions/<R>/base_data_preprocessed instead of a CH-wide cache next to vhm_10m; the window is
+    # masked to the perimeter first, so that no pixel gets a label in two regions
     if parameters.get('calc_hdom_diff', True):
         region_diff = os.path.join(region_bk_process_dir, "diff_hdom_vhm.tif")
         region_diff_perimeter = region_diff if whole_perimeter else \
@@ -1247,6 +1255,12 @@ def _process_region(job, parameters, context, feedback, log_line):
                 vhm_10m_window = raster_window_vrt(
                     job['vhm_10m_src'], (bb.xMinimum(), bb.yMinimum(), bb.xMaximum(), bb.yMaximum()),
                     os.path.join(region_base_data_dir, 'VHM_10m_window.vrt'), buffer=20)
+                if vhm_10m_window:
+                    vhm_10m_window = _mask_vhm_to_perimeter(
+                        vhm_10m_window, output_vector, os.path.join(region_base_data_dir, 'VHM_10m_perimeter.tif'))
+                    region_points = os.path.join(region_base_data_dir, REGION_LABEL_POINTS)
+                    if os.path.exists(region_points):  # TBkPostprocessHdomDiff skips existing outputs
+                        os.remove(region_points)
             if vhm_10m_window:
                 if os.path.exists(region_diff):  # TBkPostprocessHdomDiff skips existing outputs
                     gdal.GetDriverByName('GTiff').Delete(region_diff)
@@ -1681,6 +1695,48 @@ def _mask_raster_to_perimeter(src, perimeter_gpkg, dst, nodata, output_type, mas
         data[outside] = nodata
         out.GetRasterBand(1).WriteArray(data, 0, row)
     out = None
+
+
+# VHM 10m label points of a region (TBkPostprocessHdomDiff names them after its VHM), in base_data_preprocessed
+REGION_LABEL_POINTS = 'VHM_10m_perimeter_points.gpkg'
+
+
+def _mask_vhm_to_perimeter(src, perimeter_gpkg, dst):
+    """Copy the VHM window src to dst, masked to the region perimeter, with its data type and NoData kept."""
+    ds = gdal.Open(src)
+    band = ds.GetRasterBand(1)
+    nodata, data_type = band.GetNoDataValue(), band.DataType
+    ds = band = None
+    if nodata is None:  # values that are no vegetation heights [m]
+        nodata = 255 if data_type == gdal.GDT_Byte else -9999
+    _mask_raster_to_perimeter(src, perimeter_gpkg, dst, nodata, data_type)
+    return dst
+
+
+def _write_label_points_vrt(region_points, output_path):
+    """
+    One layer (VHM_10m_points) over the label points of all regions, as OGR VRT: no points are copied, CH
+    has over 100 million. Paths relative to the VRT, so the result folder can be moved.
+    """
+    from xml.sax.saxutils import escape, quoteattr
+    if os.path.exists(output_path):
+        os.remove(output_path)
+    region_points = [path for path in region_points if os.path.exists(path)]
+    if not region_points:  # calc_hdom_diff = False
+        return
+    lines = ['<OGRVRTDataSource>', '  <OGRVRTUnionLayer name="VHM_10m_points">']
+    for path in region_points:
+        ds = gdal.OpenEx(path, gdal.OF_VECTOR)
+        layer_name = ds.GetLayer(0).GetName()
+        ds = None
+        relative_path = os.path.relpath(path, os.path.dirname(output_path)).replace(os.sep, '/')
+        lines += [f'    <OGRVRTLayer name={quoteattr(layer_name)}>',
+                  f'      <SrcDataSource relativeToVRT="1">{escape(relative_path)}</SrcDataSource>',
+                  f'      <SrcLayer>{escape(layer_name)}</SrcLayer>',
+                  '    </OGRVRTLayer>']
+    lines += ['  </OGRVRTUnionLayer>', '</OGRVRTDataSource>']
+    with open(output_path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
 
 
 def _mosaic_dg_layer(region_dg_files, output_path, tmp_dir, nodata=DG_NODATA):

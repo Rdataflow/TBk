@@ -647,7 +647,13 @@ def embed_tbk_styles(gpkg_path, styles, feedback=None):
                     feedback.pushWarning(f'Style not embedded, file missing: {qml_path}')
                 continue
             layer = QgsVectorLayer(f'{gpkg_path}|layername={layer_name}', layer_name, 'ogr')
-            message, ok = layer.loadNamedStyle(qml_path)
+            # not layer.loadNamedStyle(qml_path): once the GeoPackage has a default style, it loads that one
+            # instead of the file, and every style would be saved as a copy of the first
+            style_doc = QDomDocument()
+            with open(qml_path, encoding='utf-8') as f:
+                if not style_doc.setContent(f.read()):
+                    raise RuntimeError(f'{style_name}: cannot read {qml_path}')
+            ok, message = layer.importNamedStyle(style_doc)
             if not ok:
                 raise RuntimeError(f'{style_name}: {message}')
             # Close the layer before writing, i.e. not layer.saveStyleToDatabase(): saving switches the file to WAL

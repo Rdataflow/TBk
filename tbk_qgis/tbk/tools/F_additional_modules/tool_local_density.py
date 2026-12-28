@@ -38,6 +38,7 @@ import processing
 
 from tbk_qgis.tbk.general.tbk_utilities import *
 from tbk_qgis.tbk.tools.F_additional_modules.local_density_raster import (class_metrics, density_class_raster, make_valid,
+                                                                          release_unused_layers,
                                                                           polygonize_density_classes, smooth_by_buffering,
                                                                           transform_geometries, zonal_means)
 from tbk_qgis.tbk.tools.F_additional_modules.tbk_qgis_processing_algorithm_toolsF import TBkProcessingAlgorithmToolF
@@ -401,6 +402,8 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
             feedback.pushInfo(msg)
             print(msg)
         feedback.setProgress(0)
+        # layers of the caller, kept by release_unused_layers()
+        layers_before = set(context.temporaryLayerStore().mapLayers())
 
         log("Start LocalDensities")
         log("----------------------------")
@@ -517,6 +520,7 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         den_polys = polygonize_density_classes(class_raster, den_classes, min_size_clump, dg.crs(), feedback,
                                                lambda msg: log(f"[{elapsed()}] {msg}"))
         class_raster = None
+        release_unused_layers(context, layers_before, locals().values())  # free intermediate layers
         feedback.setProgress(35)
 
         # remove holes smaller than threshold
@@ -539,6 +543,7 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
 
         # apply buffer smoothing if ...
+        release_unused_layers(context, layers_before, locals().values())  # free intermediate layers
         if buffer_smoothing and buffer_smoothing_dist != 0:
             log(f"[{elapsed()}] buffer smoothing: shrink (minus buffer {round(buffer_smoothing_dist, 2)}m) and re-expand "
                 f"(plus buffer {round(buffer_smoothing_dist + 1.5, 2)}m) ...")
@@ -707,6 +712,7 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         algoOutput = processing.run("native:fieldcalculator", param, context=context, feedback=feedback, is_child_algorithm=True)
         den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
 
+        release_unused_layers(context, layers_before, locals().values())  # free intermediate layers
         # zonal statistics
         if calc_all_dg:
             rasters_4_stats = {'DG': dg, 'DG_ks': dg_ks, 'DG_us': dg_us, 'DG_ms': dg_ms, 'DG_os': dg_os, 'DG_ueb': dg_ueb}
@@ -758,6 +764,7 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
         # f_save_as_gpkg(den_polys, "den_polys_grouped")
 
+        release_unused_layers(context, layers_before, locals().values())  # free intermediate layers
         # metrics for each combination of stand (tmp. id fid_stand) and density class, see class_metrics()
         metrics = class_metrics(den_polys, mg_use)
 

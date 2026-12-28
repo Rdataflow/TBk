@@ -832,7 +832,7 @@ Copying the TBk-QGIS-project-file is also feasible via advanced parameters.</p><
 <h3>Degree of cover raster layer</h3>
 <p>Check box: default True.</p>
 <h3>Relative path to degree of cover raster layer</h3>
-<p>File path relative to <b><i>Folder with TBk project to extract from</i></b>. By default <i>dg_layers</i>\<i>dg_layer.tif</i>, which is what <b><i>Generate BK</i></b> returns.</p>
+<p>File path relative to <b><i>Folder with TBk project to extract from</i></b>. By default <i>dg_layers</i>\\<i>dg_layer.tif</i>, which is what <b><i>Generate BK</i></b> returns.</p>
 
 <h3>Degree of cover raster layers of single height-ranges (KS, US, MS, OS, UEB)</h3>
 <p>Check box: default True.</p>
@@ -842,17 +842,17 @@ Copying the TBk-QGIS-project-file is also feasible via advanced parameters.</p><
 <h3>VHM with 10m resolution, main input to generate TBk-stand-map</h3>
 <p>Check box: default True.</p>
 <h3>Relative path VHM 10m layer</h3>
-<p>File path relative to <b><i>Folder with TBk project to extract from</i></b>. By default ..\<i>VHM_10m.tif</i>, which is where <b><i>Generate BK</i></b> mostly gets this input (preprocessing return) form.</p>
+<p>File path relative to <b><i>Folder with TBk project to extract from</i></b>. By default ..\\<i>VHM_10m.tif</i>, which is where <b><i>Generate BK</i></b> mostly gets this input (preprocessing return) form.</p>
 
 <h3>VHM with 150cm resolution, main input to generate TBk-stand-map</h3>
 <p>Check box: default True.</p>
 <h3>Relative path VHM 150cm layer</h3>
-<p>File path relative to <b><i>Folder with TBk project to extract from</i></b>. By default ..\<i>VHM_150cm.tif</i>, which is where <b><i>Generate BK</i></b> mostly gets this input (preprocessing return) form.</p>
+<p>File path relative to <b><i>Folder with TBk project to extract from</i></b>. By default ..\\<i>VHM_150cm.tif</i>, which is where <b><i>Generate BK</i></b> mostly gets this input (preprocessing return) form.</p>
 
 <h3>Detailed VHM raster with original resolution</h3>
 <p>Check box: default True.</p>
 <h3>Relative path to detailed VHM layer</h3>
-<p>File path relative to <b><i>Folder with TBk project to extract from</i></b>. By default ..\<i>VHM_detail.tif</i>, which is where <b><i>Generate BK</i></b> mostly gets this input (preprocessing return) form.</p>
+<p>File path relative to <b><i>Folder with TBk project to extract from</i></b>. By default ..\\<i>VHM_detail.tif</i>, which is where <b><i>Generate BK</i></b> mostly gets this input (preprocessing return) form.</p>
 
 <h3>Clip VHM 10m, VHM 150cm and VHM detail by extent, else by mask</h3>
 <p>Check box: default False.</p>
@@ -860,12 +860,12 @@ Copying the TBk-QGIS-project-file is also feasible via advanced parameters.</p><
 <h3>Coniferous raster / forest mixture degree with 10m resolution</h3>
 <p>Check box: default True.</p>
 <h3>Relative path to coniferous raster</h3>
-<p>File path relative to <b><i>Folder with TBk project to extract from</i></b>. By default ..\<i>MG_10m.tif</i>, which is where <b><i>Generate BK</i></b> mostly gets this input (preprocessing return) form.</p>
+<p>File path relative to <b><i>Folder with TBk project to extract from</i></b>. By default ..\\<i>MG_10m.tif</i>, which is where <b><i>Generate BK</i></b> mostly gets this input (preprocessing return) form.</p>
 
 <h3>Binary coniferous raster with 10m resolution, used for stand delineation</h3>
 <p>Check box: default True.</p>
 <h3>Relative path to binary coniferous raster</h3>
-<p>File path relative to <b><i>Folder with TBk project to extract from</i></b>. By default ..\<i>MG_10m_binary.tif</i>, which is where <b><i>Generate BK</i></b> mostly gets this input (preprocessing return) form.</p>
+<p>File path relative to <b><i>Folder with TBk project to extract from</i></b>. By default ..\\<i>MG_10m_binary.tif</i>, which is where <b><i>Generate BK</i></b> mostly gets this input (preprocessing return) form.</p>
 
 <h3>Clip both coniferous raster and binary coniferous raster by extent, else by mask</h3>
 <p>Check box: default True.</p>

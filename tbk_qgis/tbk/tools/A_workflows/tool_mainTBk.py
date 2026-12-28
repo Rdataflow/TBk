@@ -278,7 +278,6 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         def wf_log(msg):
             full = f"[W {elapsed()}] {msg}"
             log.info(full)
-            print(full)
             feedback.pushInfo(full)
 
         wf_log("====================================================================")
@@ -331,7 +330,6 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
                          f"no dissolve needed.")
 
             num_regions = perimeter_layer.featureCount()
-            print(f"Regionwise processing for {num_regions} regions with unique {fieldname_region}.")
             log.info(f"Regionwise processing for {num_regions} regions with unique {fieldname_region}.")
 
             # Create subfolder "regions" within result_dir
@@ -364,7 +362,6 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         region_root_dirs = []
         regions_diff_hdom_vhm = []
 
-        print(f"Sorting with region attribute")
         log.info(f"Sorting with region attribute")
         # create list and sort after attribute region
         features = list(perimeter_layer.getFeatures()) if has_regions else []
@@ -542,7 +539,6 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         feedback.setProgressText("Merging of regions")
         if feedback.isCanceled():
             return {}
-        print(f"All {len(region_ID_prefix)} Regions processed: \n{region_ID_prefix}")
         log.info(f"All {len(region_ID_prefix)} Regions processed: \n{region_ID_prefix}")
         log.info(f"Layer results per region: \n{regions_stand_map}")
 

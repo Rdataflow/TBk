@@ -54,7 +54,7 @@ EXTRA_DIRS =
 
 COMPILED_RESOURCE_FILES = 
 
-PEP8EXCLUDE=pydev,resources.py,conf.py,third_party,ui
+PEP8EXCLUDE=pydev,conf.py,third_party,ui
 
 # QGISDIR points to the location where your plugin should be installed.
 # This varies by platform, relative to your HOME directory:

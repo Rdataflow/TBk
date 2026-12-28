@@ -26,6 +26,7 @@
 import logging
 import os
 import processing
+from processing.core.ProcessingConfig import ProcessingConfig
 from qgis.core import QgsVectorLayer, QgsProject, QgsVectorFileWriter, QgsProcessingUtils, QgsWkbTypes, edit
 from tbk_qgis.tbk.general.tbk_utilities import (delete_shapefile, delete_geopackage, getVectorSaveOptions, delete_fields,
                                                eliminate_selected_polygons)
@@ -137,11 +138,11 @@ def eliminate_gaps(in_shape_path,
     # Union with stand layer
     # todo remove Union and replace with a different workflow
     log.debug("union gaps with stands...")
-    processing.ProcessingConfig.setSettingValue('FILTER_INVALID_GEOMETRIES', 1)
+    ProcessingConfig.setSettingValue('FILTER_INVALID_GEOMETRIES', 1)
     param = {'INPUT': in_shape_path, 'OVERLAY': gaps_single_tmp_path, 'OVERLAY_FIELDS_PREFIX': '',
              'OUTPUT': union_tmp_path}
     processing.run("native:union", param, feedback=feedback)
-    processing.ProcessingConfig.setSettingValue('FILTER_INVALID_GEOMETRIES', 2)
+    ProcessingConfig.setSettingValue('FILTER_INVALID_GEOMETRIES', 2)
 
     ########################################
     # Eliminate gaps

@@ -7,10 +7,11 @@ import ctypes
 import ctypes.util
 import math
 import os
+from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-from osgeo import gdal, ogr
+from osgeo import gdal, gdal_array, ogr
 from qgis.PyQt.QtCore import QMetaType
 from qgis.analysis import QgsZonalStatistics
 from qgis.core import (NULL, Qgis, QgsFeature, QgsFeatureRequest, QgsField, QgsFields, QgsGeometry, QgsLineString,
@@ -37,11 +38,16 @@ def release_unused_layers(context, layers_before, variables):
         pass
 
 
+# classified raster of density_class_raster(): numpy array (one bit per density class) and its GDAL geotransform
+ClassRaster = namedtuple('ClassRaster', ['array', 'geotransform'])
+
+
 def density_class_raster(dg_path, den_classes, feedback=None, block_rows=1024):
     """
     Mean degree of cover in a circular moving window (as GRASS r.neighbors -c: cells with a distance of up to half the
-    window size, NoData ignored, NoData stays NoData), classified: bit i of the returned in-memory raster is set where
-    the mean lies in den_classes[i] (min < mean <= max, with a tolerance of 0.0001).
+    window size, NoData ignored, NoData stays NoData), classified: bit i of the returned ClassRaster is set where
+    the mean lies in den_classes[i] (min < mean <= max, with a tolerance of 0.0001). A numpy array and not a GDAL
+    raster, so polygonize_density_classes() can use it without a copy.
 
     The degree of cover is 0 or 1, so the window is described by two whole numbers (sum and number of valid cells). They
     are added up in one integer from sums along the rows, which is looked up in a table with the classes.
@@ -50,10 +56,8 @@ def density_class_raster(dg_path, den_classes, feedback=None, block_rows=1024):
     band = ds.GetRasterBand(1)
     nodata = band.GetNoDataValue()
     xsize, ysize = ds.RasterXSize, ds.RasterYSize
-    dtype, gdal_type = (np.uint8, gdal.GDT_Byte) if len(den_classes) <= 8 else (np.uint32, gdal.GDT_UInt32)
-    out = gdal.GetDriverByName('MEM').Create('', xsize, ysize, 1, gdal_type)
-    out.SetGeoTransform(ds.GetGeoTransform())
-    out.SetProjection(ds.GetProjection())
+    dtype = np.uint8 if len(den_classes) <= 8 else np.uint32
+    out = np.zeros((ysize, xsize), dtype=dtype)
 
     windows = []
     for size in sorted({cl["size"] for cl in den_classes}):
@@ -80,7 +84,7 @@ def density_class_raster(dg_path, den_classes, feedback=None, block_rows=1024):
         valid = data != nodata if nodata is not None else np.ones(data.shape, dtype=bool)
         if (data[valid] > 1).any():
             raise QgsProcessingException(f"{dg_path}: only 0, 1 and NoData are expected in a degree of cover raster")
-        classes = np.zeros((rows, xsize), dtype=dtype)
+        classes = out[row:row + rows]  # computed in place
         for half, base, widths, table in windows:
             # cumulative sums along the rows, with a margin of empty cells (also above and below the raster)
             top, bottom = row - half - first, row + rows + half - first
@@ -94,22 +98,22 @@ def density_class_raster(dg_path, den_classes, feedback=None, block_rows=1024):
                 total -= line[:, half - w:half - w + xsize]
             classes |= table[total]
         classes[~valid[row - first:row - first + rows]] = 0
-        out.GetRasterBand(1).WriteArray(classes, 0, row)
         if feedback is not None:
             feedback.setProgress(20 * (row + rows) / ysize)
-    return out
+    return ClassRaster(out, ds.GetGeoTransform())
 
 
 def polygonize_density_classes(class_raster, den_classes, min_area, crs, feedback=None, log=None):
     """
-    Polygons of all density classes in one memory layer (fields fid and class). Polygons that can not reach min_area
-    even without any hole are left out right away (typically most of them: single pixels and small groups).
+    Polygons of all density classes of class_raster (ClassRaster of density_class_raster()) in one memory layer
+    (fields fid and class). Polygons that can not reach min_area even without any hole are left out right away
+    (typically most of them: single pixels and small groups).
     """
     fields = QgsFields()
     fields.append(QgsField("fid", QMetaType.Type.LongLong))
     fields.append(QgsField("class", QMetaType.Type.QString))
     result = QgsMemoryProviderUtils.createMemoryLayer("density_classes", fields, QgsWkbTypes.Polygon, crs)
-    bits = class_raster.GetRasterBand(1).ReadAsArray()
+    bits = class_raster.array
     mem_driver = ogr.GetDriverByName('MEM') or ogr.GetDriverByName('Memory')  # name before GDAL 3.11
 
     # classes without any common pixel are polygonized together (neighbouring classes share the pixels exactly on
@@ -142,16 +146,13 @@ def polygonize_density_classes(class_raster, den_classes, min_area, crs, feedbac
             values[(bits >> bits.dtype.type(i)) & 1 == 1] = value
         if not values.any():
             continue
-        values_ds = gdal.GetDriverByName('MEM').Create('', class_raster.RasterXSize, class_raster.RasterYSize, 1,
-                                                       gdal.GDT_Byte)
-        values_ds.SetGeoTransform(class_raster.GetGeoTransform())
-        values_ds.GetRasterBand(1).WriteArray(values)
-        del values
+        values_ds = gdal_array.OpenArray(values)  # reads values in place, no copy
+        values_ds.SetGeoTransform(class_raster.geotransform)
         polygons_ds = mem_driver.CreateDataSource('')
         polygons = polygons_ds.CreateLayer('polygons', None, ogr.wkbPolygon)
         polygons.CreateField(ogr.FieldDefn('value', ogr.OFTInteger))
         gdal.Polygonize(values_ds.GetRasterBand(1), values_ds.GetRasterBand(1), polygons, 0)
-        values_ds = None
+        values_ds = values = None
         for f in polygons:
             geom = f.GetGeometryRef()
             # (1 % tolerance: the area filter afterwards may measure on the ellipsoid)

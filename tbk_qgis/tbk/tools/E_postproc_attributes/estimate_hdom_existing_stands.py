@@ -222,7 +222,7 @@ def estimate_hdom_existing_stands(stands_output, vhm,
                                   percentile=50, resample_resolution=10.0, homogeneity_threshold=0.67,
                                   min_valid_height=0.0, max_valid_height=60.0,
                                   tmp_output_folder=None, del_tmp=True,
-                                  gdal_create_options='COMPRESS=DEFLATE|PREDICTOR=2|ZLEVEL=9',
+                                  gdal_create_options='COMPRESS=DEFLATE|PREDICTOR=2',
                                   context=None, feedback=None):
     """
     Adds/overwrites `hdom_field`, `std_field`, `homogeneity_field` and `class_field` on

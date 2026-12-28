@@ -502,8 +502,7 @@ class ClassificationHelper:
         # Define compression options
         compress_options = [
             "COMPRESS=DEFLATE",
-            "PREDICTOR=2",  # Best for floating-point data
-            "ZLEVEL=9"  # Maximum compression level
+            "PREDICTOR=2"
         ]
 
         # Get rows and columns from the data array

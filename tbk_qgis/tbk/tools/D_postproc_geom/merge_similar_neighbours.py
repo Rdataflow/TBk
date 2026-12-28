@@ -27,7 +27,7 @@
 import logging
 import processing
 from PyQt5.QtCore import QMetaType
-from qgis.core import QgsProcessingUtils
+from qgis.core import NULL, QgsGeometry, QgsProcessingUtils
 
 from tbk_qgis.tbk.general.tbk_utilities import *
 import pandas as pd
@@ -106,17 +106,26 @@ def merge_similar_neighbours(shape_in_path, shape_out_path, min_area_m2, min_hdo
             src_hdom = f["hdom"]
             src_type = f["type"]
             src_area_m2 = f["area_m2"]
+            # Only stands below min_area_m2 can be merged: no need to intersect the others with their neighbours
+            # (+ 1: the area is rounded in the table)
+            if src_area_m2 not in (None, NULL) and float(src_area_m2) >= min_area_m2 + 1:
+                continue
+            engine = None
             for intersecting_id in index.intersects(geom.boundingBox()):
                 intersecting_f = feature_dict[intersecting_id]
-                if f != intersecting_f and not intersecting_f.geometry().disjoint(geom):
+                # the neighbour has to be classified and similar, see the selection below
+                if intersecting_id == f.id() or intersecting_f["type"] != "classified" or \
+                        _surely_dissimilar(src_hdom, intersecting_f["hdom"], min_hdom_diff_rel):
+                    continue
+                if engine is None:
+                    engine = QgsGeometry.createGeometryEngine(geom.constGet())
+                    engine.prepareGeometry()
+                if engine.intersects(intersecting_f.geometry().constGet()):
                     nbr_fid = intersecting_f["fid_input"]
                     nbr_hdom = intersecting_f["hdom"]
                     nbr_type = intersecting_f["type"]
                     nbr_area_m2 = intersecting_f["area_m2"]
-                    length = -1
-                    if intersecting_f.geometry().intersects(geom):
-                        isct = intersecting_f.geometry().intersection(geom)
-                        length = isct.length()
+                    length = intersecting_f.geometry().intersection(geom).length()
                     neighbours_tmp.append([-1, src_fid, nbr_fid, src_hdom, nbr_hdom,
                                            src_type, nbr_type, src_area_m2, nbr_area_m2, length, -1])
 
@@ -253,6 +262,17 @@ def merge_similar_neighbours(shape_in_path, shape_out_path, min_area_m2, min_hdo
 
     log.debug("DONE: merge similar neighbours")
     return output_file
+
+
+def _surely_dissimilar(src_hdom, nbr_hdom, min_hdom_diff_rel):
+    """
+    True if the relative hdom difference is >= min_hdom_diff_rel. Only decided for whole numbers, others are rounded
+    in the neighbour table first.
+    """
+    if src_hdom in (None, NULL) or nbr_hdom in (None, NULL):
+        return False
+    src, nbr = float(src_hdom), float(nbr_hdom)
+    return src > 0 and src.is_integer() and nbr.is_integer() and abs(src - nbr) / src >= min_hdom_diff_rel
 
 
 def eliminate_small_stands(shape_in_path, shape_out_path, min_area_m2, context=None, feedback=None):

@@ -776,6 +776,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
                     'region_area_m2': job['region_area_m2'], 'overwrite': overwrite,
                     'final_stand_map': parameters['final_stand_map'], 'dg_dir': dg_dir,
                     'mg_src': params.coniferous_raster, 'ld_parameters': ld_parameters,
+                    'memory_mb': _local_density_memory_mb(job, dg_dir, ld_parameters),
                 } for job in region_jobs]
                 if n_workers > 1 and len(ld_jobs) > 1:
                     failed = _run_regions_parallel(ld_jobs, {}, n_workers, feedback, wf_log,
@@ -1316,6 +1317,52 @@ def _local_density_window_buffer(ld_parameters):
     return max(radii) + smoothing + 25
 
 
+# peak memory of a local density worker, measured on BL (QGIS 3.44, DG windows of 60-114 megapixels): about
+# 760 MB plus 10 bytes per pixel of the DG window; with a margin
+LOCAL_DENSITY_MEMORY_BASE_MB = 800
+LOCAL_DENSITY_MEMORY_BYTES_PER_PIXEL = 14
+
+
+def _local_density_memory_mb(job, dg_dir, ld_parameters):
+    """
+    Estimated peak memory [MB] of the local densities of a region: its DG window is about the extent of the
+    region perimeter plus the window buffer. None if it can not be estimated.
+    """
+    try:
+        ds = ogr.Open(job['perimeter'])
+        xmin, xmax, ymin, ymax = ds.GetLayer(0).GetExtent()
+        ds = None
+        dg = gdal.Open(os.path.join(dg_dir, DG_LAYER_FILES[0]))
+        res = abs(dg.GetGeoTransform()[1])
+        dg = None
+    except Exception:
+        return None
+    buffer = _local_density_window_buffer(ld_parameters)
+    pixels = ((xmax - xmin + 2 * buffer) / res) * ((ymax - ymin + 2 * buffer) / res)
+    return round(LOCAL_DENSITY_MEMORY_BASE_MB + LOCAL_DENSITY_MEMORY_BYTES_PER_PIXEL * pixels / 2 ** 20)
+
+
+def _available_memory_mb():
+    """
+    Memory available for new processes [MB]: TBK_WORKER_MEMORY_MB if set, else MemAvailable (Linux) or
+    psutil (if installed). None if unknown: then the workers are not limited by memory.
+    """
+    if os.environ.get('TBK_WORKER_MEMORY_MB'):
+        return float(os.environ['TBK_WORKER_MEMORY_MB'])
+    try:
+        with open('/proc/meminfo') as f:
+            for line in f:
+                if line.startswith('MemAvailable:'):
+                    return int(line.split()[1]) / 1024
+    except OSError:
+        pass
+    try:
+        import psutil
+        return psutil.virtual_memory().available / 2 ** 20
+    except ImportError:
+        return None
+
+
 def _process_region_local_density(job, context, feedback, log_line):
     """
     Local densities of one region of «Generate BK» (job, see ld_jobs there): the region's
@@ -1566,6 +1613,9 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
     log output or progress for WORKER_STALL_TIMEOUT_S is killed and retried once, then counted as failed.
     Each worker gets its own temporary folder (inside the one of this QGIS), deleted as soon as it ends:
     workers skip the QGIS teardown, so they cannot clean up themselves.
+    Jobs with an estimated memory (job['memory_mb']) only start while the estimates of the running workers and
+    of the new one fit into the memory available when starting (90 %, see _available_memory_mb()); a smaller
+    job may start before a larger one that does not fit. A job always starts if no worker is running.
     Returns the list of failed regions [(name, log path)], or None if cancelled (workers are killed).
     """
     python = _worker_python()
@@ -1587,6 +1637,12 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
     n_done = 0
     failed = []
     start_time = time.time()
+    memory_budget = _available_memory_mb() if any(j.get('memory_mb') for j in region_jobs) else None
+    if memory_budget is not None:
+        memory_budget *= 0.9
+        wf_log(f"Memory for workers: {memory_budget:.0f} MB, estimates per region "
+               f"{min(j.get('memory_mb') or 0 for j in region_jobs)}-{max(j.get('memory_mb') or 0 for j in region_jobs)} MB")
+    waiting_for_memory = set()
     temp_root = tempfile.mkdtemp(prefix='workers_', dir=QgsProcessingUtils.tempFolder())
     try:
         while pending or running:
@@ -1598,7 +1654,20 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
 
             # start workers
             while pending and len(running) < n_workers:
-                job = pending.pop(0)
+                if memory_budget is not None and running:
+                    reserved = sum(r[1].get('memory_mb') or 0 for r in running.values())
+                    fitting = [j for j in pending if reserved + (j.get('memory_mb') or 0) <= memory_budget]
+                    if not fitting:
+                        if pending[0]['region_name'] not in waiting_for_memory:
+                            waiting_for_memory.add(pending[0]['region_name'])
+                            wf_log(f"   region {pending[0]['region_name']} waits for memory (needs about "
+                                   f"{pending[0].get('memory_mb')} MB, {memory_budget - reserved:.0f} MB free "
+                                   f"for workers)")
+                        break
+                    job = fitting[0]
+                    pending.remove(job)
+                else:
+                    job = pending.pop(0)
                 attempts[job['region_name']] = attempts.get(job['region_name'], 0) + 1
                 # region_worker.log for the region processing, region_worker_<task>.log for later tasks
                 suffix = f"_{job['task']}" if job.get('task', 'region') != 'region' else ''

@@ -204,4 +204,4 @@ class TBkImportWIS2WebCSV(TBkProcessingAlgorithmToolF):
         return QCoreApplication.translate('Processing', string)
 
     def createInstance(self):
-        return TBkPostprocessImportWIS2WebCSV()
+        return TBkImportWIS2WebCSV()

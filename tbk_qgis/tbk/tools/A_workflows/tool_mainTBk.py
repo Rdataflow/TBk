@@ -311,18 +311,24 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         if has_regions:
             if perimeter_layer.fields().lookupField(fieldname_region) < 0:
                 raise QgsProcessingException(f"Region field '{fieldname_region}' not found in the perimeter layer.")
-            num_regions = perimeter_layer.featureCount()
+            num_features = perimeter_layer.featureCount()
+            num_regions = len(perimeter_layer.uniqueValues(perimeter_layer.fields().lookupField(fieldname_region)))
 
-            # dissolve by fieldname_region (avoid redundant IDs overwriting each others result when being subsequently processed)
-            print(f"Loaded perimeter {perimeter_layer.source()}\n Dissolving {num_regions} regions by {fieldname_region}.")
-            log.info(f"Loaded perimeter {perimeter_layer.source()}\n Dissolving {num_regions} regions by {fieldname_region}.")
-            perimeter_layer = processing.run("native:dissolve", {
-                'INPUT': perimeter_layer,
-                'FIELD': [fieldname_region],
-                'SEPARATE_DISJOINT': False,
-                'OUTPUT': 'TEMPORARY_OUTPUT'}, context=context, feedback=feedback, is_child_algorithm=True)['OUTPUT']
-            # create layer from memory layer ID
-            perimeter_layer = QgsUtility.ensure_vector_layer(perimeter_layer, context)
+            # dissolve by fieldname_region (avoid redundant IDs overwriting each others result when being
+            # subsequently processed), only needed if a region has several features
+            if num_regions < num_features:
+                log.info(f"Loaded perimeter {perimeter_layer.source()}\n Dissolving {num_features} features into "
+                         f"{num_regions} regions by {fieldname_region}.")
+                perimeter_layer = processing.run("native:dissolve", {
+                    'INPUT': perimeter_layer,
+                    'FIELD': [fieldname_region],
+                    'SEPARATE_DISJOINT': False,
+                    'OUTPUT': 'TEMPORARY_OUTPUT'}, context=context, feedback=feedback, is_child_algorithm=True)['OUTPUT']
+                # create layer from memory layer ID
+                perimeter_layer = QgsUtility.ensure_vector_layer(perimeter_layer, context)
+            else:
+                log.info(f"Loaded perimeter {perimeter_layer.source()}\n One feature per {fieldname_region}, "
+                         f"no dissolve needed.")
 
             num_regions = perimeter_layer.featureCount()
             print(f"Regionwise processing for {num_regions} regions with unique {fieldname_region}.")

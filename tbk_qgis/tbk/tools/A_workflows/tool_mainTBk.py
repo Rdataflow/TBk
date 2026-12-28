@@ -12,6 +12,7 @@ from qgis._core import QgsProcessingFeatureSourceDefinition, QgsFeatureRequest, 
     QgsProcessingMultiStepFeedback, QgsProcessingParameterField, QgsWkbTypes, QgsProcessingParameterNumber, \
     QgsApplication, QgsProcessingUtils
 
+from tbk_qgis.tbk.general.memory_utility import release_unused_layers
 from tbk_qgis.tbk.general.tbk_utilities import (getVectorSaveOptions, dict_diff, finalize_TBk, SubprocessTimer,
                                                 write_tbk_gpkg_metadata, raster_window_vrt, embed_tbk_styles,
                                                 TBK_STAND_MAP_STYLES, TBK_LOCAL_DENSITY_STYLES)
@@ -1023,8 +1024,13 @@ def _process_region(job, parameters, context, feedback, log_line):
     region_indent = '    '
     def region_log(msg):
         log_line(f"{region_indent}{msg}")
+    # temporary layers of the caller, kept when a step releases its own
+    layers_before = set(context.temporaryLayerStore().mapLayers())
+
     def region_step(msg):
         region_log(f"[R {str(timedelta(seconds=round(time.time() - region_start)))}] {msg}")
+        if msg.startswith("<-"):  # step done: its outputs are files, release its layers and memory
+            release_unused_layers(context, layers_before)
 
     region_log("-------------------------------")
     region_log(f"to {region_root_dir if whole_perimeter else region_base_data_dir}")

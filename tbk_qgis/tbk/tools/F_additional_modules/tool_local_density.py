@@ -37,8 +37,8 @@ from qgis.core import QgsProcessingUtils
 import processing
 
 from tbk_qgis.tbk.general.tbk_utilities import *
+from tbk_qgis.tbk.general.memory_utility import release_unused_layers
 from tbk_qgis.tbk.tools.F_additional_modules.local_density_raster import (class_metrics, density_class_raster, make_valid,
-                                                                          release_unused_layers,
                                                                           polygonize_density_classes, smooth_by_buffering,
                                                                           transform_geometries, zonal_means)
 from tbk_qgis.tbk.tools.F_additional_modules.tbk_qgis_processing_algorithm_toolsF import TBkProcessingAlgorithmToolF

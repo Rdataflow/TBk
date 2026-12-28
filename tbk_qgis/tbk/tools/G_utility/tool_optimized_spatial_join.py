@@ -30,7 +30,7 @@
 # This will get replaced with a git SHA1 when you do a git archive
 __revision__ = '$Format:%H$'
 
-from PyQt5.QtCore import QCoreApplication
+from qgis.PyQt.QtCore import QCoreApplication
 from qgis.core import (
     QgsProcessing,
     QgsProcessingAlgorithm,
@@ -40,6 +40,13 @@ from qgis.core import (
     QgsProcessingParameterBoolean,
     QgsProcessingParameterFeatureSink,
     QgsProcessingMultiStepFeedback,
+    QgsFeatureSink,
+    QgsFields,
+    QgsGeometry,
+    QgsProcessingException,
+    QgsProcessingUtils,
+    QgsSpatialIndex,
+    QgsVectorLayer,
 )
 import processing
 from tbk_qgis.tbk.tools.G_utility.tbk_qgis_processing_algorithm_toolsG import TBkProcessingAlgorithmToolG
@@ -262,26 +269,82 @@ class OptimizedSpatialJoin(TBkProcessingAlgorithmToolG):
         feedback.setCurrentStep(5)
         feedback.pushInfo("Running spatial join (largest overlap)…")
 
-        res = processing.run(
-            "native:joinattributesbylocation",
-            {
-                "INPUT": input_A,
-                "JOIN": indexed_B,
-                "JOIN_FIELDS": fields_to_join,
-                "PREDICATE": [0],  # intersects
-                "METHOD": 2,  # largest overlap (1:1)
-                "DISCARD_NONMATCHING": False,
-                "PREFIX": prefix,
-                "OUTPUT": parameters[self.P_OUTPUT],
-            },
-            context=context, feedback=feedback, is_child_algorithm=True
-        )
+        res = {"OUTPUT": self._join_largest_overlap(input_A, indexed_B, fields_to_join, prefix, parameters, context,
+                                                    feedback)}
         _tick("Step 6 (Spatial join)")
 
         feedback.pushInfo(f"TOTAL TIME Optimized spatial Join: {time.perf_counter() - t0:.3f}s")
 
         results[self.P_OUTPUT] = res["OUTPUT"]
         return results
+
+    def _join_largest_overlap(self, input_a, input_b, fields_to_join, prefix, parameters, context, feedback):
+        """
+        Same result as native:joinattributesbylocation (intersects, largest overlap), but adapted to many small
+        polygons on few large ones with a lot of vertices: most polygons of A touch only one polygon of B, which needs
+        no overlay at all, and for the others only the nearby parts of the polygons of B are intersected.
+        """
+        def load(source, name):
+            if isinstance(source, QgsVectorLayer):
+                return source
+            return QgsProcessingUtils.mapLayerFromString(source, context) or QgsVectorLayer(source, name, "ogr")
+        layer_a, layer_b = load(input_a, "A"), load(input_b, "B")
+
+        join_index = [layer_b.fields().lookupField(name) for name in fields_to_join]
+        join_fields = QgsFields()
+        for idx in join_index:
+            join_fields.append(layer_b.fields().at(idx))
+        out_fields = QgsProcessingUtils.combineFields(layer_a.fields(), join_fields, prefix)
+        sink, dest_id = self.parameterAsSink(parameters, self.P_OUTPUT, context, out_fields, layer_a.wkbType(),
+                                             layer_a.sourceCrs(), QgsFeatureSink.RegeneratePrimaryKey)
+        if sink is None:
+            raise QgsProcessingException(self.invalidSinkError(parameters, self.P_OUTPUT))
+
+        # polygons of B: prepared for the intersection test, and cut into small parts for the overlay
+        attributes, geometries, engines = {}, {}, {}
+        index, part_index, parts = QgsSpatialIndex(), QgsSpatialIndex(), []
+        for f in layer_b.getFeatures():
+            if not f.hasGeometry():
+                continue
+            attributes[f.id()] = [f.attributes()[idx] for idx in join_index]
+            geometries[f.id()] = f.geometry()
+            engines[f.id()] = QgsGeometry.createGeometryEngine(geometries[f.id()].constGet())
+            engines[f.id()].prepareGeometry()
+            index.addFeature(f)
+        subdivided = set()
+
+        def overlap(geom, fid):
+            if fid not in subdivided:
+                subdivided.add(fid)
+                for part in geometries[fid].subdivide(128).asGeometryCollection():
+                    part_index.addFeature(len(parts), part.boundingBox())
+                    parts.append((fid, part))
+            total = 0
+            for i in part_index.intersects(geom.boundingBox()):
+                if parts[i][0] == fid:
+                    common = geom.intersection(parts[i][1])
+                    total += common.area() if common else 0
+            return total
+
+        no_match = [None] * len(join_index)
+        for n, f in enumerate(layer_a.getFeatures()):
+            if n % 2000 == 0 and feedback.isCanceled():
+                break
+            joined = no_match
+            if f.hasGeometry():
+                geom = f.geometry()
+                hits = [fid for fid in index.intersects(geom.boundingBox())
+                        if engines[fid].intersects(geom.constGet())]
+                if len({tuple(attributes[fid]) for fid in hits}) == 1:
+                    joined = attributes[hits[0]]
+                elif hits:
+                    joined = attributes[max(hits, key=lambda fid: overlap(geom, fid))]
+            f.setAttributes(f.attributes() + joined)
+            sink.addFeature(f, QgsFeatureSink.FastInsert)
+        if not sink.flushBuffer():
+            raise QgsProcessingException(f"Writing the output failed: {sink.lastError()}")
+        del sink  # closes the output
+        return dest_id
 
     # -----------------------------------------
     # METADATA

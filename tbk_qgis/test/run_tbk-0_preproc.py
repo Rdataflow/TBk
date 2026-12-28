@@ -67,11 +67,11 @@ QgsApplication.processingRegistry().addProvider(provider)
 
 # Get versions of tools
 print("####------------------------####")
-from grassprovider.Grass7Utils import Grass7Utils
+from grassprovider.grass_utils import GrassUtils
 from processing.algs.gdal.GdalUtils import GdalUtils
 print(f"# QGIS Version: {Qgis.QGIS_VERSION}")
 print(f"# Python Version: {sys.version}")
-print(f"# GRASS Version: {Grass7Utils.installedVersion()}")
+print(f"# GRASS Version: {GrassUtils.installedVersion()}")
 print(f"# GDAL Version: {GdalUtils.version()}")
 print("#==============================#\n")
 print("####  call TBk Algorithm    ####")

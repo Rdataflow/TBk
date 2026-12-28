@@ -39,7 +39,7 @@ class TBkPlugin(object):
         self.provider = None
 
     def initProcessing(self):
-        """Init Processing provider for QGIS >= 3.8."""
+        """Init Processing provider."""
         self.provider = TBkProvider()
         QgsApplication.processingRegistry().addProvider(self.provider)
 

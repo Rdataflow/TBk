@@ -1,7 +1,8 @@
 # ***********************      Mandatory Metadata   ************************* #
 [general]
 name=TBk v0.5: Toolkit Bestandeskarte
-qgisMinimumVersion=3.16
+qgisMinimumVersion=3.40
+qgisMaximumVersion=4.99
 description= Toolkit for the generation of forest stand maps
 version=0.5.0
 author=Berner Fachhochschule BFH-HAFL

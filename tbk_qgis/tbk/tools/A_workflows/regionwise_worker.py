@@ -78,11 +78,8 @@ def main(job_file):
     tbk_provider = TBkProvider()  # keep a reference, else it is garbage-collected
     registry.addProvider(tbk_provider)
     grass_provider = None
-    if registry.providerById('grass') is None and registry.providerById('grass7') is None:
-        try:
-            from grassprovider.grass_provider import GrassProvider
-        except ImportError:  # QGIS < 3.36
-            from processing.algs.grass7.Grass7AlgorithmProvider import Grass7AlgorithmProvider as GrassProvider
+    if registry.providerById('grass') is None:
+        from grassprovider.grass_provider import GrassProvider
         grass_provider = GrassProvider()
         registry.addProvider(grass_provider)
 

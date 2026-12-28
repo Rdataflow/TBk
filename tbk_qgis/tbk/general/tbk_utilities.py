@@ -89,22 +89,16 @@ class SubprocessTimer:
 
 def find_grass_algorithm(alg):
     """
-    Returns the registered id of a GRASS algorithm given by its short name (e.g. "v.generalize"),
-    trying both the "grass" and "grass7" provider ids QGIS has used across versions (GRASS 8 vs.
-    GRASS 7) - only one is ever registered on a given install, and which one depends on the
-    user's QGIS/GRASS install, not just the QGIS version. None if GRASS is not available.
+    Returns the registered id of a GRASS algorithm given by its short name (e.g. "v.generalize").
+    None if GRASS is not available.
     """
-    registry = QgsApplication.processingRegistry()
-    for provider_id in ("grass", "grass7"):
-        alg_id = f"{provider_id}:{alg}"
-        if registry.algorithmById(alg_id):
-            return alg_id
-    return None
+    alg_id = f"grass:{alg}"
+    return alg_id if QgsApplication.processingRegistry().algorithmById(alg_id) else None
 
 
 def grass_missing_message(alg):
     """User-facing message for a missing GRASS algorithm (see find_grass_algorithm)."""
-    return (f"GRASS algorithm '{alg}' not found under either the 'grass' or 'grass7' provider. "
+    return (f"GRASS algorithm '{alg}' not found. "
             f"TBk needs GRASS and the 'GRASS Provider' plugin: check that it is installed and enabled "
             f"(Plugins > Manage and Install Plugins > Installed). On macOS, the QGIS installer may "
             f"come without GRASS and may need to be installed separately.")

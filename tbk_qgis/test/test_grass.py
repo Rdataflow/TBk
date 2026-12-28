@@ -25,15 +25,16 @@ qgs = QgsApplication([], False)
 qgs.initQgis()
 
 import processing
-from grassprovider.Grass7AlgorithmProvider import Grass7AlgorithmProvider
+from grassprovider.grass_provider import GrassProvider
 
 processing.core.Processing.Processing.initialize()
 print(f'Number of registered algorithms = {len(QgsApplication.processingRegistry().algorithms())}')
 
-# Note: Adding the Grass7AlgorithmProvider shouldn't have an effect anymore.
-# It should be loaded by default in QGIS 3.24 or higher.
-# See https://github.com/qgis/QGIS/pull/47114
-QgsApplication.processingRegistry().addProvider(Grass7AlgorithmProvider())
+# Usually already registered by Processing.initialize(), add it only if missing
+# (keep a reference, otherwise it is garbage collected)
+if QgsApplication.processingRegistry().providerById('grass') is None:
+    grass_provider = GrassProvider()
+    QgsApplication.processingRegistry().addProvider(grass_provider)
 print(f'Number of registered algorithms = {len(QgsApplication.processingRegistry().algorithms())}')
 
-processing.algorithmHelp('grass7:v.dissolve')  # fail if "Algorithm "grass7:r.clump" not found."
+processing.algorithmHelp('grass:v.generalize')  # fail if "Algorithm "grass:v.generalize" not found."

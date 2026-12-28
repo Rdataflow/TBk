@@ -14,7 +14,7 @@ TBk was developed at BFH-HAFL for creating stand maps from remote sensing data. 
 
 
 ## 2 Installing the QGIS plugin
-The plugin requires QGIS version 3.10 or higher. In addition, the QGIS version must have GRASS and GRASS Provider installed and enabled (see Plugin Management). 
+The plugin requires QGIS version 3.40 or higher and also runs in QGIS 4 (Qt6). In addition, the QGIS version must have GRASS and GRASS Provider installed and enabled (see Plugin Management). 
 
 The plugin can be installed as a ZIP file and then imported into QGIS.
 

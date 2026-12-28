@@ -260,15 +260,14 @@ class TBkPostprocessMergeStandMaps(TBkProcessingAlgorithmToolG):
             tbk_map.updateFields()
 
             # populate attribute div_id & ID with values
-            with edit(tbk_map):
-                for fi, f in enumerate(tbk_map.getFeatures()):
-                    if fi % 2000 == 0 and feedback.isCanceled():
-                        break
-                    fid = fid + 1
-                    f.setAttribute("fid", fid)
-                    f['div_id'] = prefix
-                    f['ID'] = str(prefix) + '_' + str(f['ID_pre_merge'])
-                    tbk_map.updateFeature(f)
+            # (directly in the memory layer, all at once: much faster than updateFeature() in an edit session)
+            fields = tbk_map.fields()
+            i_fid, i_div_id, i_ID = (fields.lookupField(name) for name in ("fid", "div_id", "ID"))
+            changes = {}
+            for f in tbk_map.getFeatures():
+                fid = fid + 1
+                changes[f.id()] = {i_fid: fid, i_div_id: prefix, i_ID: str(prefix) + '_' + str(f['ID_pre_merge'])}
+            pr.changeAttributeValues(changes)
 
             # insert manipulated TBk-map into list
             tbk_map_layers_new[i] = tbk_map

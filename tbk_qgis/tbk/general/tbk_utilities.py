@@ -337,11 +337,11 @@ def raster_window_vrt(src_raster, extent, out_vrt, buffer=0.0, origin_step=None)
 
 # Remove fields from QGIS layer
 def delete_fields(layer, field_names):
-    for f in field_names:
-        fIndex = layer.fields().lookupField(f)
-        if fIndex >= 0:
-            layer.dataProvider().deleteAttributes([fIndex])
-            layer.updateFields()
+    # all in one call: a GeoPackage rewrites the whole table for every call
+    indexes = {layer.fields().lookupField(f) for f in field_names} - {-1}
+    if indexes:
+        layer.dataProvider().deleteAttributes(sorted(indexes))
+        layer.updateFields()
 
 
 # Remove fields from QGIS layer

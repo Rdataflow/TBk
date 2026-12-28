@@ -31,6 +31,8 @@ from pathlib import Path
 import shutil
 
 from qgis.core import (
+    Qgis,
+    QgsDataProvider,
     QgsProject,
     QgsVectorLayer,
     QgsCoordinateReferenceSystem,
@@ -45,6 +47,24 @@ from qgis.PyQt.QtCore import QCoreApplication
 from tbk_qgis.tbk.general.tbk_utilities import get_raster_metadata, SubprocessTimer, read_tbk_gpkg_metadata, \
     embed_tbk_styles, TBK_STAND_MAP_STYLES
 from tbk_qgis.tbk.tools.G_utility.tbk_qgis_processing_algorithm_toolsG import TBkProcessingAlgorithmToolG
+
+def is_web_layer(layer):
+    """
+    True for layers that need a server: WMS/WMTS/XYZ and rasters read through HTTP.
+    """
+    return layer.providerType() == "wms" or "://" in layer.source()
+
+
+def read_project_offline(project, path):
+    """
+    Read a project without contacting the servers of its web layers. These stay unresolved, QGIS writes them back
+    unchanged when the project is saved and loads them when the project is opened.
+    """
+    project.read(path, Qgis.ProjectReadFlags(Qgis.ProjectReadFlag.DontResolveLayers))
+    for layer in project.mapLayers().values():
+        if not is_web_layer(layer):
+            layer.setDataSource(layer.source(), layer.name(), layer.providerType(), QgsDataProvider.ProviderOptions())
+
 
 class TBkCreateProject(TBkProcessingAlgorithmToolG):
 
@@ -155,7 +175,7 @@ class TBkCreateProject(TBkProcessingAlgorithmToolG):
         # --- Load project (independent!)
         timer.step("Start loading project")
         project = QgsProject()
-        project.read(str(project_copy_path))
+        read_project_offline(project, str(project_copy_path))
 
         # --- Raster metadata
         timer.step("Reading raster metadata")

@@ -25,7 +25,6 @@
 """
 
 from osgeo.gdalconst import *
-from collections import Counter
 import logging
 import math
 import numpy
@@ -130,6 +129,7 @@ class ClassificationHelper:
         # iterate over all features and add stand attribute values
         new_id_counter = 0
         objectid_counter = 0
+        stand_by_id = {s[0]: s for s in stand_list}
         for feature in layer:
             # get current stand ID
             current_id = feature.GetField("ID")
@@ -137,8 +137,8 @@ class ClassificationHelper:
 
             # set stand attributes
             feature.SetField('OBJECTID', objectid_counter)
-            feature.SetField('hmax', round(ClassificationHelper.getHmaxByStandId(stand_list, current_id)))
-            feature.SetField('hdom', round(ClassificationHelper.getHdomByStandId(stand_list, current_id)))
+            feature.SetField('hmax', round(stand_by_id[current_id][1] if current_id in stand_by_id else 0))
+            feature.SetField('hdom', round(stand_by_id[current_id][2] if current_id in stand_by_id else 0))
             feature.SetField('type', ClassificationHelper.getStandType(current_id, remainder_stand_id))
             feature.SetField("area_m2", feature.GetGeometryRef().GetArea())
 
@@ -169,7 +169,6 @@ class ClassificationHelper:
         band = raster_ds.GetRasterBand(1)
         gt = raster_ds.GetGeoTransform()
         nodata = band.GetNoDataValue()
-        inv_gt = gdal.InvGeoTransform(gt)
 
         raster_data = band.ReadAsArray().astype(float)
         if nodata is not None:
@@ -178,56 +177,23 @@ class ClassificationHelper:
         vector_ds = ogr.Open(vector_file_path)
         src_layer = vector_ds.GetLayer()
 
+        # Burn all stands at once (they do not overlap: polygonized from a raster) and group the cells by stand
         stats = {}
-        # OGR's in-memory vector driver was named 'Memory' before GDAL 3.11 and merged
-        # into the unified 'MEM' name from GDAL 3.11 onwards ('Memory' still works there
-        # as a deprecated alias). Try both so this works across GDAL versions.
-        mem_vec_drv = ogr.GetDriverByName('MEM') or ogr.GetDriverByName('Memory')
-        mem_rast_drv = gdal.GetDriverByName('MEM')
+        ids_ds = gdal.GetDriverByName('MEM').Create('', raster_ds.RasterXSize, raster_ds.RasterYSize, 1, gdal.GDT_Int32)
+        ids_ds.SetGeoTransform(gt)
+        ids_ds.SetProjection(raster_ds.GetProjection())
         for feature in src_layer:
-            fid = feature.GetField("OBJECTID")
-            geom = feature.GetGeometryRef()
-            if geom is None:
-                stats[fid] = {'max': None, 'percentile_80': None}
-                continue
-
-            env = geom.GetEnvelope()  # (minX, maxX, minY, maxY)
-            px0, py0 = gdal.ApplyGeoTransform(inv_gt, env[0], env[3])
-            px1, py1 = gdal.ApplyGeoTransform(inv_gt, env[1], env[2])
-            px_min = max(0, int(min(px0, px1)))
-            py_min = max(0, int(min(py0, py1)))
-            px_max = min(raster_ds.RasterXSize, int(max(px0, px1)) + 1)
-            py_max = min(raster_ds.RasterYSize, int(max(py0, py1)) + 1)
-            w, h = px_max - px_min, py_max - py_min
-
-            if w <= 0 or h <= 0:
-                stats[fid] = {'max': None, 'percentile_80': None}
-                continue
-
-            # Build in-memory mask raster aligned to the raster grid
-            mask_x0 = gt[0] + px_min * gt[1] + py_min * gt[2]
-            mask_y0 = gt[3] + px_min * gt[4] + py_min * gt[5]
-            mask_ds = mem_rast_drv.Create('', w, h, 1, gdal.GDT_Byte)
-            mask_ds.SetGeoTransform((mask_x0, gt[1], gt[2], mask_y0, gt[4], gt[5]))
-            mask_ds.SetProjection(raster_ds.GetProjection())
-            mask_ds.GetRasterBand(1).Fill(0)
-
-            mem_vec = mem_vec_drv.CreateDataSource('')
-            mem_lyr = mem_vec.CreateLayer('', srs=src_layer.GetSpatialRef(), geom_type=ogr.wkbPolygon)
-            mem_feat = ogr.Feature(mem_lyr.GetLayerDefn())
-            mem_feat.SetGeometry(geom)
-            mem_lyr.CreateFeature(mem_feat)
-            gdal.RasterizeLayer(mask_ds, [1], mem_lyr, burn_values=[1])
-
-            mask = mask_ds.GetRasterBand(1).ReadAsArray()
-            valid = raster_data[py_min:py_max, px_min:px_max][mask == 1]
-            valid = valid[~numpy.isnan(valid)]
-
-            if valid.size > 0:
-                stats[fid] = {'max': float(numpy.max(valid)),
-                              'percentile_80': float(numpy.percentile(valid, 80))}
-            else:
-                stats[fid] = {'max': None, 'percentile_80': None}
+            stats[feature.GetField("OBJECTID")] = {'max': None, 'percentile_80': None}
+        src_layer.ResetReading()
+        gdal.RasterizeLayer(ids_ds, [1], src_layer, options=["ATTRIBUTE=OBJECTID"])
+        ids = ids_ds.ReadAsArray().ravel()
+        cells = numpy.flatnonzero((ids > 0) & ~numpy.isnan(raster_data.ravel()))
+        cells = cells[numpy.argsort(ids[cells], kind='stable')]
+        ids, values = ids[cells], raster_data.ravel()[cells]
+        starts = numpy.flatnonzero(numpy.r_[True, ids[1:] != ids[:-1]]) if ids.size else numpy.zeros(0, dtype=int)
+        for fid, valid in zip(ids[starts].tolist(), numpy.split(values, starts[1:])):
+            stats[fid] = {'max': float(numpy.max(valid)),
+                          'percentile_80': float(numpy.percentile(valid, 80))}
 
         vector_ds = None
 
@@ -357,30 +323,33 @@ class ClassificationHelper:
         else:
             rows, cols = numpy.where(data != 0)
 
-        # loop over all cells (rows and cols)
-        for i in range(len(rows)):
-            r, c = rows[i], cols[i]
-            value_check = data[r, c]
-
-            # get pixel values within the search window (block)
-            block = ClassificationHelper.get_matrix_subset2(data, r, c, block_size)
-            block = block.flatten()
-
-            # get counts, and remove for examples zeros
-            b = Counter(block)
+        # cells outside the raster are not counted (own marker value, smaller than any stand number)
+        half = block_size // 2
+        outside = -1
+        padded = numpy.pad(data, half, constant_values=outside)
+        width = padded.shape[1]
+        padded = padded.ravel()
+        offsets = (numpy.arange(-half, half + 1)[:, None] * width + numpy.arange(-half, half + 1)[None, :]).ravel()
+        result = numpy.empty(len(rows), dtype=data.dtype)
+        for start in range(0, len(rows), 200000):
+            part = slice(start, start + 200000)
+            block = padded[((rows[part] + half) * width + cols[part] + half)[:, None] + offsets]
+            # how often the value of each cell occurs in the block
+            counts = numpy.zeros(block.shape, dtype=numpy.int16)
+            for k in range(block.shape[1]):
+                counts += block == block[:, k:k + 1]
+            counts[block == outside] = 0
             if remove != None:
-                del b[remove]
-
-            # reclassify to the most common value
-            most_common = b.most_common(1)[0][0]
-            data_copy[r, c] = most_common
-
-            # check if the origin value should be kept (minimum of 3 neighbours needed) regardless
+                counts[block == remove] = 0
+            # most common value (ties: the first one in the block)
+            most_common = block[numpy.arange(len(block)), counts.argmax(axis=1)]
+            # keep the origin value (minimum of 3 neighbours needed) regardless
             if criteria == None:
-                for i in b.most_common():
-                    if (i[0] == value_check) and (i[1] > 3):
-                        # keep the current value
-                        data_copy[r, c] = value_check
+                value = data[rows[part], cols[part]]
+                keep = counts[:, block.shape[1] // 2] > 3
+                most_common = numpy.where(keep, value, most_common)
+            result[part] = most_common
+        data_copy[rows, cols] = result
         return data_copy
 
     ################################################

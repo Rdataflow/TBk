@@ -37,6 +37,7 @@ from qgis.core import QgsProcessingUtils
 import processing
 
 from tbk_qgis.tbk.general.tbk_utilities import *
+from tbk_qgis.tbk.tools.F_additional_modules.local_density_raster import density_class_raster, write_class_mask
 from tbk_qgis.tbk.tools.F_additional_modules.tbk_qgis_processing_algorithm_toolsF import TBkProcessingAlgorithmToolF
 
 
@@ -54,8 +55,6 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
     PATH_TBk_INPUT = "path_tbk_input"
 
     OUTPUT = "OUTPUT"
-
-    REQUIRED_GRASS_ALGORITHMS = ("r.neighbors",)
 
     # Use forest mixture degree / coniferous raster to calculate density zone mean?
     MG_USE = "mg_use"
@@ -490,51 +489,13 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         for i in den_classes: i["size"] = get_size(i["radius"])
         # for i in den_classes: print(i)
 
-        # for each unique neighbouring size gather corresponding radii in a list
-        focal_dg_layers_feedback = {}
-        for i in den_classes:
-            if not str(i["size"]) in focal_dg_layers_feedback:
-                focal_dg_layers_feedback[str(i["size"])] = [i["radius"]]
-            else:
-                focal_dg_layers_feedback[str(i["size"])].append(i["radius"])
-
-        # make feedback messages with specific information for each unique neighbouring size
-        for i in focal_dg_layers_feedback:
-            all_radii = sorted(list(set(focal_dg_layers_feedback[i])))
-            all_radii = [str(r) + 'm' for r in all_radii]
-            if (len(all_radii) == 1):
-                text_radii = "radius " + all_radii[0]
-            else:
-                text_radii = "radii " + ', '.join(all_radii[:-1]) + " and " + all_radii[-1]
-            focal_dg_layers_feedback[i] = (
-                    "apply to dg_layer raster layer (degree of cover) focal statistic " +
-                    "with circular moving window having neighbour size " +
-                    str(i) +
-                    " which corresponds to " +
-                    text_radii +
-                    " ..."
-            )
-
-        # dict for focal layers (for each unique neighbour size one layer)
-        focal_dg_layers = {}
-        n_unique_focal_sizes = len(focal_dg_layers_feedback)
-        for i in den_classes:
-            if not str(i["size"]) in focal_dg_layers:
-                n_done = len(focal_dg_layers)
-                log(f"[{elapsed()}] focal statistics {n_done + 1}/{n_unique_focal_sizes}: " + focal_dg_layers_feedback[str(i["size"])])
-                param = {'input': dg, 'selection': dg, 'method': 0, 'size': i["size"], 'gauss': None, 'quantile': '',
-                         '-c': True, '-a': False, 'weight': '', 'output': 'TEMPORARY_OUTPUT', 'GRASS_REGION_PARAMETER': None,
-                         'GRASS_REGION_CELLSIZE_PARAMETER': 0, 'GRASS_RASTER_FORMAT_OPT': 'COMPRESS=DEFLATE,PREDICTOR=2',
-                         'GRASS_RASTER_FORMAT_META': ''}
-                algoOutput = run_grass_algorithm("r.neighbors", param, context=context, feedback=feedback, is_child_algorithm=True)
-                focal_dg_layers[str(i["size"])] = QgsRasterLayer(algoOutput["output"])
-                feedback.setProgress(round(len(focal_dg_layers) / n_unique_focal_sizes * 15))
-        # check
-        # for i in focal_dg_layers:
-        #     print(i)
-        #     param = {'INPUT': focal_dg_layers[str(i)], 'BAND': None}
-        #     res_i = processing.run("native:rasterlayerproperties", param)['PIXEL_HEIGHT']
-        #     print(res_i)
+        sizes = sorted({cl["size"] for cl in den_classes})
+        log(f"[{elapsed()}] focal statistics of the degree of cover (dg_layer) with circular moving windows of "
+            f"{', '.join(str(size) for size in sizes)} pixels ...")
+        class_raster = density_class_raster(path_dg, den_classes, feedback)
+        if class_raster is None:  # canceled
+            return {}
+        feedback.setProgress(15)
 
         # list to gather polygons of oll density classes
         den_polys = []
@@ -542,27 +503,11 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         for cl_idx, cl in enumerate(den_classes):
             log(f"[{elapsed()}] polygonize density class {cl_idx + 1}/{n_cl} ({cl['class']}) ...")
             feedback.setProgress(15 + round(cl_idx / n_cl * 20))
-            # input / parameters for a certain density class
-            cl_min = str(cl["min"] - 0.0001)
-            cl_max = str(cl["max"] + 0.0001)
             cl_ = str(cl["class"])
-            focal_in_use = focal_dg_layers[str(cl["size"])]
 
-            # stats of used focal layer
-            focal_stats = focal_in_use.dataProvider().bandStatistics(1, QgsRasterBandStats.All)
-            focal_min = focal_stats.minimumValue
-            focal_max = focal_stats.maximumValue
-            # if range of density class does not overlap with range of values of focal layer continue with next class
-            if float(cl_max) <= focal_min or float(cl_min) >= focal_max:
-                continue
-
-            # reclassify raster: 1 = within density range, else or no data
-            # compress: reclassified raster is mostly 0/nodata, so DEFLATE shrinks it drastically
-            param = {'INPUT_RASTER': focal_in_use, 'RASTER_BAND': 1, 'TABLE': [cl_min, cl_max, '1'], 'NO_DATA': 0,
-                     'RANGE_BOUNDARIES': 0, 'NODATA_FOR_MISSING': True, 'DATA_TYPE': 1,
-                     'CREATION_OPTIONS': self._GDAL_CREATE_OPTIONS_DEFAULT, 'OUTPUT': 'TEMPORARY_OUTPUT'}
-            algoOutput = processing.run("native:reclassifybytable", param, context=context, feedback=feedback, is_child_algorithm=True)
-            recl = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
+            # raster of this class: 1 = within density range, else no data
+            recl = os.path.join(QgsProcessingUtils.tempFolder(), f"density_class_{os.getpid()}_{cl_idx}.tif")
+            write_class_mask(class_raster, cl_idx, recl)
 
             # polygonize
             param = {'INPUT': recl, 'BAND': 1, 'FIELD': 'DN', 'EIGHT_CONNECTEDNESS': False, 'EXTRA': '',
@@ -570,6 +515,7 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
             algoOutput = processing.run("gdal:polygonize", param, context=context, feedback=feedback, is_child_algorithm=True)
             polys_cl = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
             # f_save_as_gpkg(polys_cl, "0_class_" + cl_)
+            gdal.Unlink(recl)
 
             # add density class as attribute
             param = {'INPUT': polys_cl, 'FIELD_NAME': 'class', 'FIELD_TYPE': 2, 'FIELD_LENGTH': 0,
@@ -579,6 +525,8 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
             # f_save_as_gpkg(polys_cl, "3_class_" + cl_)
 
             den_polys.append(polys_cl)
+
+        class_raster = None
 
         # merge listed layers with density polygons of different classes
         log(f"[{elapsed()}] merge local densities of all classes ...")

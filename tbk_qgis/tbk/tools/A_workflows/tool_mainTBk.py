@@ -871,7 +871,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
 
 import os
 from qgis.core import QgsVectorLayer, QgsVectorFileWriter, QgsProject, QgsFeature, QgsField, NULL, edit
-from PyQt5.QtCore import QVariant
+from qgis.PyQt.QtCore import QMetaType
 
 
 def _write_single_feature_gpkg(source_layer, geometry, attributes, layer_name, output_path):
@@ -937,9 +937,9 @@ def _build_small_region_stand_map(perimeter_layer, geom, region_area_m2, vhm_10m
                                   "small_region_stand", "memory")
     provider = single_layer.dataProvider()
     provider.addAttributes([
-        QgsField("ID", QVariant.Int),
-        QgsField("type", QVariant.String),
-        QgsField("area_m2", QVariant.Double),
+        QgsField("ID", QMetaType.Type.Int),
+        QgsField("type", QMetaType.Type.QString),
+        QgsField("area_m2", QMetaType.Type.Double),
     ])
     single_layer.updateFields()
 
@@ -1827,8 +1827,8 @@ def merge_layers_with_composite_id(vector_paths, region_ids, output_path):
 
     # Fields to include in the merged layer
     merged_data_provider.addAttributes([
-        QgsField("ID", QVariant.String),
-        QgsField("ID_inRegion", QVariant.String)
+        QgsField("ID", QMetaType.Type.QString),
+        QgsField("ID_inRegion", QMetaType.Type.QString)
     ])
     merged_layer.updateFields()
 

@@ -28,7 +28,7 @@
 
 import logging
 import processing
-from PyQt5.QtCore import QMetaType
+from qgis.PyQt.QtCore import QMetaType
 from qgis.core import QgsProcessingUtils
 
 from tbk_qgis.tbk.general.tbk_utilities import *
@@ -148,17 +148,17 @@ def merge_similar_neighbours_graph(shape_in_path, shape_out_path, min_area_m2, m
     neighbour_layer.startEditing()
     provider = neighbour_layer.dataProvider()
     provider.addAttributes([
-        QgsField("OID", QMetaType.Int),
-        QgsField("src_FID", QMetaType.Int),
-        QgsField("nbr_FID", QMetaType.Int),
-        QgsField("src_hdom", QMetaType.Int),
-        QgsField("nbr_hdom", QMetaType.Int),
-        QgsField("src_type", QMetaType.QString, len=50),
-        QgsField("nbr_type", QMetaType.QString, len=50),
-        QgsField("src_area_m2", QMetaType.Int),
-        QgsField("nbr_area_m2", QMetaType.Int),
-        QgsField("LENGTH", QMetaType.Double, len=10, prec=3),
-        QgsField("NODE_COUNT", QMetaType.Int),
+        QgsField("OID", QMetaType.Type.Int),
+        QgsField("src_FID", QMetaType.Type.Int),
+        QgsField("nbr_FID", QMetaType.Type.Int),
+        QgsField("src_hdom", QMetaType.Type.Int),
+        QgsField("nbr_hdom", QMetaType.Type.Int),
+        QgsField("src_type", QMetaType.Type.QString, len=50),
+        QgsField("nbr_type", QMetaType.Type.QString, len=50),
+        QgsField("src_area_m2", QMetaType.Type.Int),
+        QgsField("nbr_area_m2", QMetaType.Type.Int),
+        QgsField("LENGTH", QMetaType.Type.Double, len=10, prec=3),
+        QgsField("NODE_COUNT", QMetaType.Type.Int),
     ])
     neighbour_layer.updateFields()
     feats = []

@@ -3,7 +3,7 @@ import logging
 import os
 
 import processing
-from PyQt5.QtCore import QCoreApplication
+from qgis.PyQt.QtCore import QCoreApplication
 from qgis.core import (QgsProcessing,
                        QgsProcessingException,
                        QgsProcessingParameterBoolean,

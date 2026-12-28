@@ -34,7 +34,7 @@ __revision__ = '$Format:%H$'
 import shutil
 from pathlib import Path
 
-from PyQt5.QtCore import QCoreApplication
+from qgis.PyQt.QtCore import QCoreApplication
 from qgis._core import QgsProcessingParameterNumber, QgsProcessingParameterDefinition
 from qgis.core import QgsProcessing
 from qgis.core import QgsProcessingMultiStepFeedback

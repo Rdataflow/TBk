@@ -27,6 +27,8 @@
 
 # Import system modules
 
+from qgis.PyQt.QtCore import QMetaType
+
 from tbk_qgis.tbk.general.tbk_utilities import *
 
 def calc_attributes(working_root, shape_in, shape_out, del_tmp=True):
@@ -44,8 +46,8 @@ def calc_attributes(working_root, shape_in, shape_out, del_tmp=True):
         # Add fields
         print("add fields...")
         provider = out_layer.dataProvider()
-        provider.addAttributes([QgsField("struktur", QVariant.Int),
-                                QgsField("tbk_typ", QVariant.String)])
+        provider.addAttributes([QgsField("struktur", QMetaType.Type.Int),
+                                QgsField("tbk_typ", QMetaType.Type.QString)])
         out_layer.updateFields()
 
         # Calculate fields

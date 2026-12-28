@@ -33,8 +33,7 @@ from typing import Dict
 import numpy as np
 from osgeo import gdal
 from qgis import core
-from PyQt5.QtWidgets import *
-from PyQt5.QtCore import QVariant, QMetaType
+from qgis.PyQt.QtCore import QMetaType
 from qgis.utils import iface
 from qgis.core import QgsProject
 import processing
@@ -80,7 +79,7 @@ def add_coniferous_proportion(working_root,
     with edit(stands_layer_copy):
         # Add NH fields
         provider = stands_layer_copy.dataProvider()
-        provider.addAttributes([QgsField("NH", QMetaType.Int)])
+        provider.addAttributes([QgsField("NH", QMetaType.Type.Int)])
         stands_layer_copy.updateFields()
 
         # Write NH attribute per stand
@@ -142,8 +141,8 @@ def add_coniferous_proportion(working_root,
         with edit(stands_layer_copy):
             # Add NH fields
             provider = stands_layer_copy.dataProvider()
-            provider.addAttributes([QgsField("NH_OS", QMetaType.Int),
-                                    QgsField("NH_OS_PIX", QMetaType.Int)])
+            provider.addAttributes([QgsField("NH_OS", QMetaType.Type.Int),
+                                    QgsField("NH_OS_PIX", QMetaType.Type.Int)])
             stands_layer_copy.updateFields()
 
             # Write NH_OS attribute per stand

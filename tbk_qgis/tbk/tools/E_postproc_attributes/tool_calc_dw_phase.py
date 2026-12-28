@@ -136,8 +136,8 @@ class TBkCalculateDWPhaseAlgorithm(TBkProcessingAlgorithmToolE):
         if missing:
             raise QgsProcessingException(f"Input stand layer is missing required fields: {missing}")
 
-        new_fields = [QgsField(self.DW_PHASE_FIELD, QMetaType.Int),
-                      QgsField(self.DW_PHASE_ABC_FIELD, QMetaType.QString, len=1)]
+        new_fields = [QgsField(self.DW_PHASE_FIELD, QMetaType.Type.Int),
+                      QgsField(self.DW_PHASE_ABC_FIELD, QMetaType.Type.QString, len=1)]
 
         if in_place:
             output = self._process_in_place(layer, new_fields, feedback)

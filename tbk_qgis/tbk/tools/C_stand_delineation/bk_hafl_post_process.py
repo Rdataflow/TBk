@@ -32,7 +32,7 @@ import os
 import processing
 import numpy as np
 from osgeo import gdal
-from PyQt5.QtCore import QMetaType
+from qgis.PyQt.QtCore import QMetaType
 from qgis.core import (QgsVectorLayer, QgsProject, QgsVectorFileWriter, QgsProcessingUtils, QgsFeature, QgsField,
                        QgsFields, QgsGeometry, QgsMemoryProviderUtils, QgsPointXY, QgsRasterIterator,
                        QgsRasterLayer, QgsWkbTypes)
@@ -98,7 +98,7 @@ def post_process(stands_in,
         highest &= values != ds.GetRasterBand(1).GetNoDataValue()
     crs = QgsRasterLayer(h_max_input, "hmax").crs()
     fields = QgsFields()
-    fields.append(QgsField("VALUE", QMetaType.Double, "", 20, 8))
+    fields.append(QgsField("VALUE", QMetaType.Type.Double, "", 20, 8))
     points = QgsMemoryProviderUtils.createMemoryLayer("highest_tree", fields, QgsWkbTypes.Point, crs)
     features = []
     rows, cols = highest.nonzero()

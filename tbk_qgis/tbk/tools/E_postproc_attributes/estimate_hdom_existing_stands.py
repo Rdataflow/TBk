@@ -89,7 +89,7 @@
 
 import logging
 import numpy
-from PyQt5.QtCore import QMetaType
+from qgis.PyQt.QtCore import QMetaType
 
 from tbk_qgis.tbk.general.tbk_utilities import *
 from tbk_qgis.tbk.tools.C_stand_delineation.bk_hafl_ClassificationHelper import ClassificationHelper
@@ -287,10 +287,10 @@ def estimate_hdom_existing_stands(stands_output, vhm,
     with edit(stands_layer):
         provider = stands_layer.dataProvider()
         existing_fields = [f.name() for f in provider.fields()]
-        new_fields = [QgsField(name, QMetaType.Double, len=10, prec=2)
+        new_fields = [QgsField(name, QMetaType.Type.Double, len=10, prec=2)
                      for name in (hdom_field, std_field, homogeneity_field) if name not in existing_fields]
         if class_field not in existing_fields:
-            new_fields.append(QgsField(class_field, QMetaType.QString, len=20))
+            new_fields.append(QgsField(class_field, QMetaType.Type.QString, len=20))
         if new_fields:
             provider.addAttributes(new_fields)
             stands_layer.updateFields()

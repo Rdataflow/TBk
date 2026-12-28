@@ -31,7 +31,7 @@ import time
 from datetime import timedelta
 import math
 
-from PyQt5.QtCore import QMetaType
+from qgis.PyQt.QtCore import QMetaType
 from qgis.PyQt.QtCore import QCoreApplication
 from qgis.core import QgsProcessingUtils
 import processing
@@ -735,7 +735,7 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
             return {}
         provider = den_polys.dataProvider()
         first_new = len(den_polys.fields())
-        provider.addAttributes([QgsField(name, QMetaType.Double) for name in means])
+        provider.addAttributes([QgsField(name, QMetaType.Type.Double) for name in means])
         den_polys.updateFields()
         provider.changeAttributeValues({
             f.id(): {first_new + k: values[n] for k, values in enumerate(means.values())}
@@ -778,9 +778,9 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         new_attributes = []
         for i in new_fields:
             if i[-8:] == "area_pct":
-                new_attributes.append(QgsField(i, QMetaType.Double))
+                new_attributes.append(QgsField(i, QMetaType.Type.Double))
             else:
-                new_attributes.append(QgsField(i, QMetaType.Int))
+                new_attributes.append(QgsField(i, QMetaType.Type.Int))
 
         # get unique values from tmp. group id (fid_stand_group) add to original stand map
         fid_stand_group_index = stands_all.fields().indexFromName("fid_stand_group")

@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from osgeo import gdal, ogr
-from PyQt5.QtCore import QMetaType
+from qgis.PyQt.QtCore import QMetaType
 from qgis.analysis import QgsZonalStatistics
 from qgis.core import (NULL, Qgis, QgsFeature, QgsFeatureRequest, QgsField, QgsFields, QgsGeometry, QgsLineString,
                        QgsMemoryProviderUtils, QgsMultiPolygon, QgsPolygon, QgsProcessingException, QgsRasterLayer,
@@ -87,8 +87,8 @@ def polygonize_density_classes(class_raster, den_classes, min_area, crs, feedbac
     even without any hole are left out right away (typically most of them: single pixels and small groups).
     """
     fields = QgsFields()
-    fields.append(QgsField("fid", QMetaType.LongLong))
-    fields.append(QgsField("class", QMetaType.QString))
+    fields.append(QgsField("fid", QMetaType.Type.LongLong))
+    fields.append(QgsField("class", QMetaType.Type.QString))
     result = QgsMemoryProviderUtils.createMemoryLayer("density_classes", fields, QgsWkbTypes.Polygon, crs)
     bits = class_raster.GetRasterBand(1).ReadAsArray()
     mem_driver = ogr.GetDriverByName('MEM') or ogr.GetDriverByName('Memory')  # name before GDAL 3.11
@@ -336,7 +336,7 @@ def zonal_means(layer, group_field, rasters, feedback=None, block=1024):
         few = np.flatnonzero(count < 2).tolist()
         if few:
             fields = QgsFields()
-            fields.append(QgsField("n", QMetaType.Int))
+            fields.append(QgsField("n", QMetaType.Type.Int))
             subset = QgsMemoryProviderUtils.createMemoryLayer("few_pixels", fields, layer.wkbType(), layer.crs())
             subset_features = []
             for n in few:

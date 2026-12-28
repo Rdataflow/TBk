@@ -31,7 +31,7 @@ import math
 import time
 from datetime import timedelta
 import pandas as pd
-from PyQt5.QtCore import QMetaType
+from qgis.PyQt.QtCore import QMetaType
 # import string # not needed since some code involving chr() replaces string.ascii_uppercase
 
 from qgis.PyQt.QtCore import QCoreApplication
@@ -233,7 +233,7 @@ class TBkPostprocessMergeStandMaps(TBkProcessingAlgorithmToolG):
                 # If 'ID' does not exist, create it from 'fid'
                 with edit(tbk_map_layers[index]):
                     # Create a new 'ID' field (integer type, adjust the type if needed)
-                    tbk_map_layers[index].addAttribute(QgsField('ID', QMetaType.Int))
+                    tbk_map_layers[index].addAttribute(QgsField('ID', QMetaType.Type.Int))
 
                     # Assign 'fid' to 'ID' for all features
                     for fi, feature in enumerate(tbk_map_layers[index].getFeatures()):
@@ -251,10 +251,10 @@ class TBkPostprocessMergeStandMaps(TBkProcessingAlgorithmToolG):
 
             # add attribute div_id & ID
             if prefix_type == 'numerical':
-                div_id = QgsField('div_id', QMetaType.Int)
+                div_id = QgsField('div_id', QMetaType.Type.Int)
             else:
-                div_id = QgsField('div_id', QMetaType.QString)
-            ID = QgsField('ID', QMetaType.QString)
+                div_id = QgsField('div_id', QMetaType.Type.QString)
+            ID = QgsField('ID', QMetaType.Type.QString)
             pr = tbk_map.dataProvider()
             pr.addAttributes([div_id, ID])
             tbk_map.updateFields()

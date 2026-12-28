@@ -19,9 +19,9 @@ import os
 from datetime import datetime
 
 import processing
-from PyQt5.QtCore import QMetaType
+from qgis.PyQt.QtCore import QMetaType
 
-from qgis.PyQt.QtCore import QCoreApplication, QVariant
+from qgis.PyQt.QtCore import QCoreApplication
 from qgis._core import QgsProcessingMultiStepFeedback
 from qgis.core import (
     QgsApplication,
@@ -610,8 +610,7 @@ class TBkPrepareWIS2Export(TBkProcessingAlgorithmToolF):
         current = self._ensure_vector_layer(current, context)
         id_field = current.fields().field("ID") if "ID" in current.fields().names() else None
 
-        NUMERIC_TYPES = {QVariant.Int, QVariant.LongLong, QVariant.UInt, QVariant.ULongLong, QVariant.Double}
-        if id_field is None or id_field.type() not in NUMERIC_TYPES:
+        if id_field is None or not id_field.isNumeric():
             feedback.pushInfo("\nID field missing or not numeric → creating sequential numeric ID")
             current = processing.run(
                 "native:fieldcalculator",

@@ -7,7 +7,7 @@
 # Author: Hannes Horneber (BFH-HAFL), adjusted for plugin integration
 # *************************************************************************** #
 
-from PyQt5.QtCore import QCoreApplication, QVariant, QMetaType
+from qgis.PyQt.QtCore import QCoreApplication, QMetaType
 from qgis.core import (
     QgsProcessing,
     QgsProcessingAlgorithm,
@@ -205,7 +205,7 @@ class TBkTreeSpeciesFromRaster(TBkProcessingAlgorithmToolE):
                 new_fields.append(field)
 
         for key in class_mapping.keys():
-            new_fields.append(QgsField(key, QMetaType.Int, '', 10, 0))
+            new_fields.append(QgsField(key, QMetaType.Type.Int, '', 10, 0))
 
         (sink, dest_id) = self.parameterAsSink(
             parameters,

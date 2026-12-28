@@ -41,7 +41,7 @@ import logging
 import numpy as np
 from osgeo import gdal, ogr
 
-from PyQt5.QtCore import QMetaType
+from qgis.PyQt.QtCore import QMetaType
 from qgis.analysis import QgsZonalStatistics
 from qgis.core import QgsFeatureRequest, QgsField, QgsRasterLayer, QgsRectangle, QgsVectorLayer, NULL
 
@@ -158,7 +158,7 @@ def calculate_dg(working_root,
 
     provider = stands_layer.dataProvider()
     dg_order = ["ks", "us", "ms", "os", "ueb", "main"]
-    fields = [(f"DG_{key}" if key != "main" else "DG", QMetaType.Int,
+    fields = [(f"DG_{key}" if key != "main" else "DG", QMetaType.Type.Int,
                [round(m * 100) if m is not None else NULL for m in means[key]]) for key in dg_order]
     if not del_tmp:  # keep the intermediate values
         intermediate = [(name, limits[name]) for name in limit_names]
@@ -166,7 +166,7 @@ def calculate_dg(working_root,
             prefix = f"dg_{key}_" if key != "main" else "dg_"
             intermediate += [(prefix + "count", counts["all"].tolist()), (prefix + "sum", counts[key].tolist()),
                              (prefix + "mean", means[key])]
-        fields = [(name, QMetaType.Double, [NULL if v is None else float(v) for v in values])
+        fields = [(name, QMetaType.Type.Double, [NULL if v is None else float(v) for v in values])
                   for name, values in intermediate] + fields
     provider.addAttributes([QgsField(name, field_type) for name, field_type, _ in fields])
     stands_layer.updateFields()

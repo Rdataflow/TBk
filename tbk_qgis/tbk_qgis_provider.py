@@ -31,7 +31,7 @@ __revision__ = '$Format:%H$'
 import os
 
 from qgis.core import QgsProcessingProvider
-from PyQt5.QtGui import *
+from qgis.PyQt.QtGui import QIcon
 
 from tbk_qgis.tbk.general.tbk_version_info import format_short_version
 

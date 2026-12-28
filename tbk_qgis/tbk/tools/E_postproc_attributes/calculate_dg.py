@@ -41,6 +41,8 @@ import processing
 from datetime import timedelta
 import time
 
+import numpy as np
+from osgeo import gdal, ogr
 from PyQt5.QtCore import QMetaType
 
 from tbk_qgis.tbk.general.tbk_utilities import *
@@ -83,19 +85,6 @@ def calculate_dg(working_root,
 
     # Dictionary containing the path to the crown coverage files
     dg_files = {key: os.path.join(dg_dir, filename) for key, filename in dg_file_names.items()}
-
-    # Temporary files
-    tmp_files_names = {
-        "ks_max": "dg_ks_max.tif",
-        "us_min": "dg_us_min.tif",
-        "ms_min": "dg_ms_min.tif",
-        "lim_os": "dg_lim_os.tif",
-        "lim_ueb": "dg_lim_ueb.tif",
-        "lim_dg": "dg_lim_dg.tif"
-    }
-
-    # Dictionary containing the path to temp files
-    tmp_files = {key: os.path.join(tmp_output_folder, filename) for key, filename in tmp_files_names.items()}
 
     # Layer threshold values (based on NFI definition, www.lfi.ch)
     max_height_ks = 1.0
@@ -162,79 +151,10 @@ def calculate_dg(working_root,
     # (origin_step=1.0: add_coniferous_proportion() resamples the DG layer to 1 m, keep that grid)
     if vhm_work != vhm:
         log.debug(f'DG work area limited to stands extent + {work_extent_buffer} m: {vhm_work}')
-    # temp rasters (Float32 thresholds): tiled + compressed instead of full-size uncompressed
-    tmp_create_options = ['TILED=YES', 'COMPRESS=DEFLATE', 'BIGTIFF=IF_SAFER']
 
-    # create a list (for iteration) with dg-classes to be calculated
-    # assign: 1. a column_prefix, 2. a limit (dg_lim_field),
-    # 3. - 5. the necessary raster layers (dg_tmp_file_b and C as well as dg_layer_file)
-    # and 6. the raster calculator formula for each dg-type
-    field_file_pairs = [
-        ['dg_ueb_', 'dg_ueb_min', tmp_files['lim_ueb'], None, dg_files["ueb"], '((A>B) & True)*1'],
-        ['dg_os_', 'dg_os_min', tmp_files['lim_os'], tmp_files['lim_ueb'], dg_files["os"], '((A>B) & (A<=C))*1'],
-        ['dg_ms_', 'dg_ms_min', tmp_files['ms_min'], tmp_files['lim_os'], dg_files["ms"], '((A>B) & (A<=C))*1'],
-        ['dg_us_', 'dg_us_min', tmp_files['us_min'], tmp_files['ms_min'], dg_files["us"], '((A>=B) & (A<=C))*1'],
-        ['dg_ks_', 'dg_ks_max', tmp_files['ks_max'], tmp_files['us_min'], dg_files["ks"], '((A<B) & True)*1'],
-        ['dg_', 'dg_min', tmp_files['lim_dg'], tmp_files['ks_max'], dg_files["main"], '((A>B) & True)*1']
-    ]
-
-    # Produce final "1" / "0" raster for each layer
-    # iterate over the list above
-    # CreateCopy > rasterize over > calc/compress
+    # Classify all layers in one pass over the VHM (block by block)
     timer.step("classify stand layers...")
-    for column_prefix, \
-            dg_lim_field, \
-            dg_tmp_file_b, \
-            dg_tmp_file_c, \
-            dg_layer_file, \
-            formula \
-            in field_file_pairs:
-        start_time = time.time()
-        # print(dg_lim_field, "->", dg_tmp_file_b, "->", dg_layer_file)
-        if (column_prefix == 'dg_'):
-            # DG Layer can be created by using OS and UEB (need to be present)
-            # No shared `context` here (feedback alone still gives cancellation): these read/write
-            # real named files that get deleted by hand a few lines below (del_tmp), and resolving
-            # them through our long-lived workflow context leaves the file locked open under
-            # Windows until the whole run's context is torn down - the explicit cleanup then fails
-            # with "Permission denied" (verified in isolation: same context -> same lock regardless
-            # of is_child_algorithm; no shared context -> no lock).
-            processing.run("gdal:rastercalculator", {
-                'INPUT_A': dg_files["os"],
-                'BAND_A': 1,
-                'INPUT_B': dg_files["ueb"],
-                'BAND_B': None, 'INPUT_C': None, 'BAND_C': None, 'INPUT_D': None, 'BAND_D': None, 'INPUT_E': None,
-                'BAND_E': None, 'INPUT_F': None, 'BAND_F': None, 'FORMULA': 'logical_or(A, B)', 'NO_DATA': None,
-                'PROJWIN': None, 'RTYPE': 0, 'OPTIONS': gdal_create_options, 'EXTRA': '',
-                'OUTPUT': dg_layer_file}, feedback=feedback)
-        else:
-            # create an empty DG layer based on vhm extents for each layer
-            create_empty_copy(vhm_work, dg_tmp_file_b, driver_name='GTiff', options=tmp_create_options)
-            # burn vector value into raster
-            processing.run("gdal:rasterize_over", {
-                'INPUT': stands_dg,
-                'INPUT_RASTER': dg_tmp_file_b,
-                'FIELD': dg_lim_field,
-                'ADD': False, 'EXTRA': ''}, feedback=feedback)
-            # classify raster
-            processing.run("gdal:rastercalculator", {
-                'INPUT_A': vhm_work, 'BAND_A': 1,
-                'INPUT_B': dg_tmp_file_b, 'BAND_B': 1,
-                'INPUT_C': dg_tmp_file_c, 'BAND_C': 1,
-                'INPUT_D': None, 'BAND_D': -1, 'INPUT_E': None, 'BAND_E': -1, 'INPUT_F': None, 'BAND_F': -1,
-                'FORMULA': formula, 'NO_DATA': None, 'RTYPE': 0,
-                'OPTIONS': gdal_create_options, 'EXTRA': '', 'OUTPUT': dg_layer_file}, feedback=feedback)
-
-        # clean up temp files as soon as possible
-        if del_tmp:
-            if dg_tmp_file_c is not None:
-                if os.path.exists(dg_tmp_file_c):
-                    delete_raster(dg_tmp_file_c)
-                if os.path.exists(dg_tmp_file_c + ".aux.xml"):
-                    os.remove(dg_tmp_file_c + ".aux.xml")
-
-        end_time = time.time()
-        log.debug(f'{column_prefix}layer classification execution time: {str(timedelta(seconds=(end_time - start_time)))}')
+    _classify_dg_layers(stands_dg, vhm_work, dg_files, gdal_create_options, feedback)
 
     if del_tmp and vhm_work != vhm and os.path.exists(vhm_window):
         os.remove(vhm_window)
@@ -246,8 +166,9 @@ def calculate_dg(working_root,
 
     # Calculate DG per stand and per layer
     timer.step("zonal statistics...")
-    for column_prefix, x, x, x, dg_layer_file, x in field_file_pairs:
+    for key in ["ueb", "os", "ms", "us", "ks", "main"]:
         start_time = time.time()
+        column_prefix = f"dg_{key}_" if key != "main" else "dg_"
 
         # using the "old" zonalstatistics algorithm (not zonalstatisticsfb), that appends fields to input layer
         # for more info, read https://github.com/qgis/QGIS/issues/40356
@@ -255,7 +176,7 @@ def calculate_dg(working_root,
         # directly to the real stands_dg file, which is immediately re-opened below via a fresh
         # QgsVectorLayer - sharing context keeps this write on a cached, uncommitted connection,
         # so the fresh re-open doesn't see the new dg_xx_mean fields (they read back as NULL).
-        param = {'INPUT_RASTER': dg_layer_file, 'RASTER_BAND': 1,
+        param = {'INPUT_RASTER': dg_files[key], 'RASTER_BAND': 1,
                  'INPUT_VECTOR': stands_dg,
                  'COLUMN_PREFIX': column_prefix, 'STATS': [2]}
         processing.run("qgis:zonalstatistics", param, feedback=feedback, is_child_algorithm=True)
@@ -308,3 +229,90 @@ def calculate_dg(working_root,
     results["stands_dg"] = stands_dg
 
     return results
+
+
+def _classify_dg_layers(stands_dg, vhm, dg_files, gdal_create_options, feedback, block_rows=1024):
+    """
+    Write all DG layers (1 = covered, 0 = not covered, 255 = NoData).
+
+    Each pixel gets the number of its stand once (rasterized in memory), the limits of the stand are then looked up
+    in a table (fields dg_ks_max, dg_us_min, ... of stands_dg). That replaces one threshold raster + one raster
+    calculator call per layer. Pixels outside the stands have the limits 0. Memory: about 20 bytes per pixel of
+    block_rows rows.
+    """
+    ds = gdal.Open(vhm)
+    band = ds.GetRasterBand(1)
+    nodata = band.GetNoDataValue()
+    gt, xsize, ysize = ds.GetGeoTransform(), ds.RasterXSize, ds.RasterYSize
+    dtype = band.ReadAsArray(0, 0, 1, 1).dtype
+
+    # stand polygons with their number (1, 2, ...) and the limits per number (0 = outside, limits 0)
+    limit_names = ["dg_ks_max", "dg_us_min", "dg_ms_min", "dg_os_min", "dg_ueb_min"]
+    limits = {name: [0.0] for name in limit_names}
+    src = gdal.OpenEx(stands_dg, gdal.OF_VECTOR)
+    src_layer = src.GetLayer(0)
+    mem_driver = ogr.GetDriverByName('MEM') or ogr.GetDriverByName('Memory')  # name before GDAL 3.11
+    mem = mem_driver.CreateDataSource('')
+    numbered = mem.CreateLayer('stands', src_layer.GetSpatialRef(), ogr.wkbUnknown)
+    numbered.CreateField(ogr.FieldDefn('nr', ogr.OFTInteger))
+    for i, f in enumerate(src_layer, 1):
+        for name in limit_names:
+            limits[name].append(f.GetFieldAsDouble(name))  # 0 if NULL
+        if f.GetGeometryRef() is not None:
+            out = ogr.Feature(numbered.GetLayerDefn())
+            out.SetGeometry(f.GetGeometryRef())
+            out.SetField('nr', i)
+            numbered.CreateFeature(out)
+    src_layer = src = None
+
+    # table of the limits in the data type of the VHM
+    def table(name):
+        values = np.array(limits[name])
+        if np.issubdtype(dtype, np.integer):  # rounded like gdal_rasterize burns values to an integer raster
+            values = np.clip(np.where(values >= 0, np.floor(values + 0.5), np.ceil(values - 0.5)),
+                             np.iinfo(dtype).min, np.iinfo(dtype).max)
+        return values.astype(dtype)
+    ks_max, us_min, ms_min, os_min, ueb_min = (table(name) for name in limit_names)
+
+    options = [o for o in gdal_create_options.split('|') if o]
+    outputs = {}
+    for key, path in dg_files.items():
+        out_ds = gdal.GetDriverByName('GTiff').Create(path, xsize, ysize, 1, gdal.GDT_Byte, options)
+        out_ds.SetGeoTransform(gt)
+        out_ds.SetProjection(ds.GetProjection())
+        out_ds.GetRasterBand(1).SetNoDataValue(255)
+        outputs[key] = out_ds
+
+    for row in range(0, ysize, block_rows):
+        if feedback is not None and feedback.isCanceled():
+            break
+        rows = min(block_rows, ysize - row)
+        a = band.ReadAsArray(0, row, xsize, rows)
+        nr_ds = gdal.GetDriverByName('MEM').Create('', xsize, rows, 1, gdal.GDT_Int32)
+        y0 = gt[3] + row * gt[5]
+        nr_ds.SetGeoTransform((gt[0], gt[1], gt[2], y0, gt[4], gt[5]))
+        nr_ds.SetProjection(ds.GetProjection())
+        numbered.SetSpatialFilterRect(gt[0], y0 + (rows + 1) * gt[5], gt[0] + xsize * gt[1], y0 - gt[5])
+        gdal.RasterizeLayer(nr_ds, [1], numbered, options=["ATTRIBUTE=nr"])
+        nr = nr_ds.ReadAsArray()
+
+        lim_ms, lim_os, lim_ueb = ms_min[nr], os_min[nr], ueb_min[nr]
+        above_os = a > lim_os
+        layers = {"ueb": a > lim_ueb,
+                  "os": above_os & (a <= lim_ueb),
+                  "ms": (a > lim_ms) & (a <= lim_os),
+                  "us": (a >= us_min[nr]) & (a <= lim_ms),
+                  "ks": a < ks_max[nr]}
+        layers["main"] = layers["os"] | layers["ueb"]
+        valid = np.ones(a.shape, dtype=bool) if nodata is None else \
+            (~np.isnan(a) if np.isnan(nodata) else a != nodata)
+
+        for key, covered in layers.items():
+            data = covered.astype(np.uint8)
+            data[~valid] = 255
+            outputs[key].GetRasterBand(1).WriteArray(data, 0, row)
+        if feedback is not None:
+            feedback.setProgress(100 * (row + rows) / ysize)
+
+    numbered = mem = None
+    outputs.clear()

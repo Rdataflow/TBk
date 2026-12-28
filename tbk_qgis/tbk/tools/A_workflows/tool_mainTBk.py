@@ -1624,30 +1624,62 @@ DIFF_NODATA = -32768  # diff_hdom_vhm (Int16)
 
 def _mask_dg_layers_to_perimeter(dg_dir, perimeter_gpkg, out_dir):
     """
-    Copy the region's DG layers to out_dir, keeping only pixels whose center lies inside the
-    (unbuffered) region perimeter; all others become NoData (255). Same grid as the input.
+    Copies of the DG layers of a region with NoData outside the (unbuffered) region perimeter.
     """
     os.makedirs(out_dir, exist_ok=True)
+    # all DG layers of a region have the same grid: one mask for all
+    mask = _perimeter_mask(os.path.join(dg_dir, DG_LAYER_FILES[0]), perimeter_gpkg)
     for dg_file in DG_LAYER_FILES:
         _mask_raster_to_perimeter(os.path.join(dg_dir, dg_file), perimeter_gpkg, os.path.join(out_dir, dg_file),
-                                  DG_NODATA, gdal.GDT_Byte)
+                                  DG_NODATA, gdal.GDT_Byte, mask)
 
 
-def _mask_raster_to_perimeter(src, perimeter_gpkg, dst, nodata, output_type):
+def _perimeter_mask(src, perimeter_gpkg):
     """
-    Copy src to dst, keeping only pixels whose center lies inside the (unbuffered) region
-    perimeter; all others (and NoData of src) become nodata. Same grid as src.
+    In-memory raster on the grid of src: 1 where the pixel center lies inside the perimeter, else 0.
     """
     ds = gdal.Open(src)
     gt, xsize, ysize = ds.GetGeoTransform(), ds.RasterXSize, ds.RasterYSize
-    ds = None
     bounds = (gt[0], gt[3] + ysize * gt[5], gt[0] + xsize * gt[1], gt[3])
-    out = gdal.Warp(dst, src, format='GTiff',
-                    cutlineDSName=perimeter_gpkg, cutlineLayer='perimeter',
-                    outputBounds=bounds, xRes=gt[1], yRes=abs(gt[5]),
-                    dstNodata=nodata, outputType=output_type, creationOptions=DG_CREATE_OPTIONS)
+    ones = gdal.GetDriverByName('MEM').Create('', xsize, ysize, 1, gdal.GDT_Byte)
+    ones.SetGeoTransform(gt)
+    ones.SetProjection(ds.GetProjection())
+    ones.GetRasterBand(1).Fill(1)
+    mask = gdal.Warp('', ones, format='MEM', cutlineDSName=perimeter_gpkg, cutlineLayer='perimeter',
+                     outputBounds=bounds, xRes=gt[1], yRes=abs(gt[5]), dstNodata=0)
+    if mask is None:
+        raise QgsProcessingException(f"Rasterizing {perimeter_gpkg} failed")
+    return mask
+
+
+def _mask_raster_to_perimeter(src, perimeter_gpkg, dst, nodata, output_type, mask=None, block_rows=1024):
+    """
+    Copy src to dst, keeping only pixels whose center lies inside the (unbuffered) region
+    perimeter; all others (and NoData of src) become nodata. Same grid as src.
+    mask: result of _perimeter_mask() for the grid of src, if there is one already
+    """
+    mask = mask or _perimeter_mask(src, perimeter_gpkg)
+    ds = gdal.Open(src)
+    band = ds.GetRasterBand(1)
+    src_nodata = band.GetNoDataValue()
+    if os.path.exists(dst):
+        gdal.GetDriverByName('GTiff').Delete(dst)
+    # fast compression: these files are only read once, for the mosaic
+    out = gdal.GetDriverByName('GTiff').Create(dst, ds.RasterXSize, ds.RasterYSize, 1, output_type,
+                                               DG_CREATE_OPTIONS + ['ZLEVEL=1'])
     if out is None:
         raise QgsProcessingException(f"Masking {src} to {perimeter_gpkg} failed")
+    out.SetGeoTransform(ds.GetGeoTransform())
+    out.SetProjection(ds.GetProjection())
+    out.GetRasterBand(1).SetNoDataValue(nodata)
+    for row in range(0, ds.RasterYSize, block_rows):
+        rows = min(block_rows, ds.RasterYSize - row)
+        data = band.ReadAsArray(0, row, ds.RasterXSize, rows)
+        outside = mask.GetRasterBand(1).ReadAsArray(0, row, ds.RasterXSize, rows) == 0
+        if src_nodata is not None:
+            outside |= data == src_nodata
+        data[outside] = nodata
+        out.GetRasterBand(1).WriteArray(data, 0, row)
     out = None
 
 

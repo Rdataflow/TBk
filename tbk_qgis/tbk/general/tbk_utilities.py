@@ -659,9 +659,13 @@ def embed_tbk_styles(gpkg_path, styles, feedback=None):
             # Close the layer before writing, i.e. not layer.saveStyleToDatabase(): saving switches the file to WAL
             # mode, which the layer's own lock-free connection cannot read any more ("sqlite3_get_table(...) failed:
             # unable to open database file" when it is closed)
-            qml, sld = QDomDocument(), QDomDocument()
+            qml = QDomDocument()
             layer.exportNamedStyle(qml)
-            layer.exportSldStyle(sld, '')
+            if hasattr(layer, 'exportSldStyleV3'):  # QGIS >= 3.44, exportSldStyle() is deprecated there
+                sld = layer.exportSldStyleV3(QgsSldExportContext())
+            else:
+                sld = QDomDocument()
+                layer.exportSldStyle(sld, '')
             layer = None
             ok = QgsProviderRegistry.instance().saveStyle(
                 'ogr', f'{gpkg_path}|layername={layer_name}', qml.toString(), sld.toString(),

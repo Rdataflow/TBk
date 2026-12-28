@@ -27,7 +27,7 @@
 import logging
 import processing
 from PyQt5.QtCore import QMetaType
-from qgis.core import NULL, QgsGeometry, QgsProcessingUtils
+from qgis.core import NULL, QgsFeature, QgsGeometry, QgsMemoryProviderUtils, QgsProcessingUtils, QgsWkbTypes
 
 from tbk_qgis.tbk.general.tbk_utilities import *
 import pandas as pd
@@ -193,32 +193,35 @@ def merge_similar_neighbours(shape_in_path, shape_out_path, min_area_m2, min_hdo
         start_time = time.time()
 
         # ---- Dissolve each target group ----
-        l = [None] * (len(nbr_fid_unique) + 1)
-        l_fid_merged = [None] * len(nbr_fid_unique)
+        # The same as extracting, ordering by area (largest first) and dissolving the stands of each group with the
+        # native algorithms, but without starting several algorithms per group
+        groups = {nbr_fid: {nbr_fid} for nbr_fid in nbr_fid_unique}
+        for src_fid, nbr_fid in zip(df_sub["src_FID"], df_sub["nbr_FID"]):
+            groups[nbr_fid].add(src_fid)
+        group_of = {fid_input: nbr_fid for nbr_fid, members in groups.items() for fid_input in members}
+        members_of = {nbr_fid: [] for nbr_fid in nbr_fid_unique}
+        for f in layer.getFeatures():
+            nbr_fid = group_of.get(f["fid_input"])
+            if nbr_fid is not None:
+                members_of[nbr_fid].append(f)
 
-        for i in range(len(nbr_fid_unique)):
-            nbr_fid = nbr_fid_unique[i]
-            src_fid = list(df_sub[df_sub['nbr_FID'] == nbr_fid]["src_FID"])
-            fid_inputs = [nbr_fid] + src_fid
-            exp = '"fid_input" IN (' + ', '.join(map(str, fid_inputs)) + ')'
+        dissolved = QgsMemoryProviderUtils.createMemoryLayer(
+            "dissolved", layer.fields(), QgsWkbTypes.multiType(layer.wkbType()), layer.crs())
+        dissolved_features = []
+        l_fid_merged = []
+        for nbr_fid in nbr_fid_unique:
+            members = members_of[nbr_fid]
+            l_fid_merged.append([f["fid"] for f in members])
+            members = sorted(members, key=lambda f: f.geometry().area(), reverse=True)
+            feat = QgsFeature(members[0])  # the largest stand's attributes are kept
+            feat.setGeometry(QgsGeometry.unaryUnion([f.geometry() for f in members]))
+            dissolved_features.append(feat)
+        dissolved.dataProvider().addFeatures(dissolved_features)
 
-            param = {'INPUT': layer, 'EXPRESSION': exp, 'OUTPUT': 'TEMPORARY_OUTPUT'}
-            stands_i = QgsProcessingUtils.mapLayerFromString(
-                processing.run("native:extractbyexpression", param, context=context, feedback=feedback,
-                               is_child_algorithm=True)["OUTPUT"], context)
-            l_fid_merged[i] = stands_i.aggregate(QgsAggregateCalculator.ArrayAggregate, "fid")[0]
-
-            # sort by area descending so the largest stand's attributes are kept by dissolve
-            param = {'INPUT': stands_i, 'EXPRESSION': '$area', 'ASCENDING': False, 'NULLS_FIRST': False,
-                     'OUTPUT': 'TEMPORARY_OUTPUT'}
-            stands_i = processing.run("native:orderbyexpression", param, context=context, feedback=feedback, is_child_algorithm=True)["OUTPUT"]
-
-            param = {'INPUT': stands_i, 'FIELD': [], 'SEPARATE_DISJOINT': False, 'OUTPUT': 'TEMPORARY_OUTPUT'}
-            dissolve_i = processing.run("native:dissolve", param, context=context, feedback=feedback, is_child_algorithm=True)["OUTPUT"]
-
-            param = {'INPUT': dissolve_i, 'FIELD_NAME': 'merged', 'FIELD_TYPE': 1, 'FIELD_LENGTH': 0,
-                     'FIELD_PRECISION': 0, 'FORMULA': '1', 'OUTPUT': 'TEMPORARY_OUTPUT'}
-            l[i] = processing.run("native:fieldcalculator", param, context=context, feedback=feedback, is_child_algorithm=True)["OUTPUT"]
+        l = [None, None]
+        param = {'INPUT': dissolved, 'FIELD_NAME': 'merged', 'FIELD_TYPE': 1, 'FIELD_LENGTH': 0,
+                 'FIELD_PRECISION': 0, 'FORMULA': '1', 'OUTPUT': 'TEMPORARY_OUTPUT'}
+        l[0] = processing.run("native:fieldcalculator", param, context=context, feedback=feedback, is_child_algorithm=True)["OUTPUT"]
 
         fid_merged = sum(l_fid_merged, [])
         exp = '"fid" NOT IN (' + ', '.join(map(str, fid_merged)) + ')'

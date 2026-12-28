@@ -37,7 +37,7 @@ from qgis.core import QgsProcessingUtils
 import processing
 
 from tbk_qgis.tbk.general.tbk_utilities import *
-from tbk_qgis.tbk.tools.F_additional_modules.local_density_raster import (density_class_raster, make_valid,
+from tbk_qgis.tbk.tools.F_additional_modules.local_density_raster import (class_metrics, density_class_raster, make_valid,
                                                                           polygonize_density_classes, smooth_by_buffering,
                                                                           transform_geometries, zonal_means)
 from tbk_qgis.tbk.tools.F_additional_modules.tbk_qgis_processing_algorithm_toolsF import TBkProcessingAlgorithmToolF
@@ -741,32 +741,8 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
         # f_save_as_gpkg(den_polys, "den_polys_grouped")
 
-        # from by now existing attributes of density polygons aggregate a (long) summary table for each combination of
-        # density class & stand
-        # - fid_stand: tmp. id of each stand allowing later to join to original stand layer
-        # - class:     local density class
-        # - area:      total area of a class within a stand [m^2]
-        # - area_pct:  ratio of total area (s. above) to area of stand [0, 1]
-        # - dg:        mean DG of HS (= DG_OS + DG_UEB) of all subsurface of a class with the same stand [0, 100] (%)
-        # - nh:        mean NH  of all subsurface of a class with the same stand [0, 100] (%)
-        aggregates = [
-            {'aggregate': 'first_value', 'delimiter': ',', 'input': '"fid_stand"', 'length': 0, 'name': 'fid_stand',
-             'precision': 0, 'sub_type': 0, 'type': 2, 'type_name': 'integer'},
-            {'aggregate': 'first_value', 'delimiter': ',', 'input': '"class"', 'length': 0, 'name': 'class',
-             'precision': 0, 'sub_type': 0, 'type': 10, 'type_name': 'text'},
-            {'aggregate': 'sum', 'delimiter': ',', 'input': '"area"', 'length': 0, 'name': 'area', 'precision': 0,
-             'sub_type': 0, 'type': 2, 'type_name': 'integer'},
-            {'aggregate': 'first_value', 'delimiter': ',', 'input': 'round(sum(area) / mean(area_stand), 2)',
-             'length': 0, 'name': 'area_pct', 'precision': 0, 'sub_type': 0, 'type': 6,
-             'type_name': 'double precision'},
-            {'aggregate': 'first_value', 'delimiter': ',', 'input': 'round(sum(DG * area) / sum(area) * 100)',
-             'length': 0, 'name': 'dg', 'precision': 0, 'sub_type': 0, 'type': 4, 'type_name': 'integer'}
-        ]
-        if mg_use:
-            aggregates.append(
-                {'aggregate': 'first_value', 'delimiter': ',', 'input': 'round(sum(NH * area) / sum(area))',
-                 'length': 0, 'name': 'nh', 'precision': 0, 'sub_type': 0, 'type': 2, 'type_name': 'integer'}
-            )
+        # metrics for each combination of stand (tmp. id fid_stand) and density class, see class_metrics()
+        metrics = class_metrics(den_polys, mg_use)
 
         # all density classes
         all_classes = []
@@ -824,39 +800,15 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
 
             # if there are any local densities overlapping with the i-th group of stands ...
             if len(den_polys_g) > 0:
-                # 1) table (long format) for each combination of stand and local density class metrics
-                param = {'INPUT': den_polys_g, 'OUTPUT': 'TEMPORARY_OUTPUT'}
-                algoOutput = processing.run("native:dropgeometries", param, context=context, feedback=feedback, is_child_algorithm=True)
-                param = {
-                    'INPUT': algoOutput["OUTPUT"],
-                    'GROUP_BY': 'Array( "fid_stand", "class")',
-                    'AGGREGATES': aggregates,
-                    'OUTPUT': 'TEMPORARY_OUTPUT'
-                }
-                algoOutput = processing.run("native:aggregate", param, context=context, feedback=feedback,
-                                            is_child_algorithm=True)
-                statstable_long_g = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
-                # f_save_as_gpkg(statstable_long_g, "statstable_long_g_" + gr)
-                # 2) add new attribute to i-th group of stands
+                # add new attributes to i-th group of stands and populate them with the metrics
                 pr = stands_all_g.dataProvider()
                 pr.addAttributes(new_attributes)
                 stands_all_g.updateFields()
-                # 3) populate new attributes with values from (long) summary table
-                # build lookup dict first to avoid O(n_stats × n_stands) nested scan with per-row transactions
-                lookup = {}
-                for f in statstable_long_g.getFeatures():
-                    fid = f["fid_stand"]
-                    if fid not in lookup:
-                        lookup[fid] = {}
-                    for v in value_types:
-                        lookup[fid]["z" + f["class"] + "_" + v] = f[v]
-                with edit(stands_all_g):
-                    for stand in stands_all_g.getFeatures():
-                        fid = stand["fid_stand"]
-                        if fid in lookup:
-                            for field, val in lookup[fid].items():
-                                stand[field] = val
-                            stands_all_g.updateFeature(stand)
+                field_index = {name: stands_all_g.fields().indexFromName(name) for name in new_fields}
+                pr.changeAttributeValues({
+                    stand.id(): {field_index["z" + cl_name + "_" + v]: values[v]
+                                 for cl_name, values in metrics[stand["fid_stand"]].items() for v in value_types}
+                    for stand in stands_all_g.getFeatures() if stand["fid_stand"] in metrics})
 
             l_stands_all[gr] = stands_all_g
 

@@ -11,7 +11,7 @@ import numpy as np
 from osgeo import gdal, ogr
 from PyQt5.QtCore import QMetaType
 from qgis.analysis import QgsZonalStatistics
-from qgis.core import (NULL, Qgis, QgsFeature, QgsField, QgsFields, QgsGeometry,
+from qgis.core import (NULL, Qgis, QgsFeature, QgsFeatureRequest, QgsField, QgsFields, QgsGeometry,
                        QgsMemoryProviderUtils, QgsProcessingException, QgsRasterLayer, QgsRectangle,
                        QgsSpatialIndex, QgsWkbTypes)
 
@@ -318,3 +318,38 @@ def zonal_means(layer, group_field, rasters, feedback=None, block=1024):
             for f in subset.getFeatures():
                 means[name][f["n"]] = None if f["z_mean"] in (None, NULL) else float(f["z_mean"])
     return means
+
+
+def class_metrics(layer, with_nh):
+    """
+    Metrics of the density classes within the stands from the local density polygons:
+    {fid_stand: {class: {area, area_pct, dg, nh}}}
+      area:     total area of the class within the stand [m^2]
+      area_pct: ratio of this area to the area of the stand [0, 1]
+      dg:       mean DG of the main layer (= DG_OS + DG_UEB), weighted by area [0, 100] (%)
+      nh:       mean NH, weighted by area [0, 100] (%); polygons without NH do not add to the sum
+    """
+    def rounded(value):  # half away from zero for values >= 0, as round() in QGIS expressions
+        whole = math.floor(value)
+        return whole + 1 if value - whole >= 0.5 else whole
+
+    totals = {}
+    for f in layer.getFeatures(QgsFeatureRequest().setFlags(QgsFeatureRequest.NoGeometry)):
+        t = totals.setdefault((f["fid_stand"], f["class"]), [0, 0, 0, 0.0, 0.0])
+        area = f["area"]
+        t[0] += area
+        t[1] += f["area_stand"]
+        t[2] += 1
+        if f["DG"] not in (None, NULL):
+            t[3] += f["DG"] * area
+        if with_nh and f["NH"] not in (None, NULL):
+            t[4] += f["NH"] * area
+
+    result = {}
+    for (fid_stand, cl), (area, area_stand, n, dg, nh) in totals.items():
+        values = {"area": area, "area_pct": rounded(area / (area_stand / n) * 100) / 100,
+                  "dg": rounded(dg / area * 100) if area else NULL}
+        if with_nh:
+            values["nh"] = rounded(nh / area) if area else NULL
+        result.setdefault(fid_stand, {})[cl] = values
+    return result

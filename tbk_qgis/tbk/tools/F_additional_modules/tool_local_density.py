@@ -37,8 +37,9 @@ from qgis.core import QgsProcessingUtils
 import processing
 
 from tbk_qgis.tbk.general.tbk_utilities import *
-from tbk_qgis.tbk.tools.F_additional_modules.local_density_raster import (density_class_raster, polygonize_density_classes,
-                                                                          zonal_means)
+from tbk_qgis.tbk.tools.F_additional_modules.local_density_raster import (density_class_raster, make_valid,
+                                                                          polygonize_density_classes, smooth_by_buffering,
+                                                                          transform_geometries, zonal_means)
 from tbk_qgis.tbk.tools.F_additional_modules.tbk_qgis_processing_algorithm_toolsF import TBkProcessingAlgorithmToolF
 
 
@@ -512,9 +513,7 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
 
         # fix geometries before buffering to prevent crashes from polygonize artifacts (self-intersections etc.)
         log(f"[{elapsed()}] fix geometries before buffer smoothing ...")
-        param = {'INPUT': den_polys, 'METHOD': 1, 'OUTPUT': 'TEMPORARY_OUTPUT'}
-        algoOutput = processing.run("native:fixgeometries", param, context=context, feedback=feedback, is_child_algorithm=True)
-        den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
+        den_polys = transform_geometries(den_polys, make_valid, feedback)
 
         # filter sub-threshold polygons before buffering: the negative buffer eliminates them anyway,
         # so filtering first avoids running the buffer over potentially millions of tiny raster fragments
@@ -525,25 +524,13 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
 
         # apply buffer smoothing if ...
         if buffer_smoothing and buffer_smoothing_dist != 0:
-            log(f'[{elapsed()}] buffer smoothing: shrink (minus buffer {round(buffer_smoothing_dist, 2)}m) ...')
-            param = {'INPUT': den_polys, 'DISTANCE': -buffer_smoothing_dist, 'SEGMENTS': 5, 'END_CAP_STYLE': 0,
-                     'JOIN_STYLE': 0, 'MITER_LIMIT': 2, 'DISSOLVE': False, 'SEPARATE_DISJOINT': False,
-                     'OUTPUT': 'TEMPORARY_OUTPUT'}
-            algoOutput = processing.run("native:buffer", param, context=context, feedback=feedback, is_child_algorithm=True)
-            den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
-            # f_save_as_gpkg(den_polys, "den_polys_minus_buffered")
-            log(f"[{elapsed()}]   re-expand (plus buffer {round(buffer_smoothing_dist + 1.5, 2)}m) ...")
-            param = {'INPUT': den_polys, 'DISTANCE': buffer_smoothing_dist + 1.5, 'SEGMENTS': 5, 'END_CAP_STYLE': 0,
-                     'JOIN_STYLE': 0, 'MITER_LIMIT': 2, 'DISSOLVE': False, 'SEPARATE_DISJOINT': False,
-                     'OUTPUT': 'TEMPORARY_OUTPUT'}
-            algoOutput = processing.run("native:buffer", param, context=context, feedback=feedback, is_child_algorithm=True)
-            den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
-            # f_save_as_gpkg(den_polys, "den_polys_plus_buffered")
+            log(f"[{elapsed()}] buffer smoothing: shrink (minus buffer {round(buffer_smoothing_dist, 2)}m) and re-expand "
+                f"(plus buffer {round(buffer_smoothing_dist + 1.5, 2)}m) ...")
+            den_polys = transform_geometries(den_polys, lambda geom: smooth_by_buffering(geom, buffer_smoothing_dist),
+                                             feedback)
 
         log(f"[{elapsed()}] fix geometries of local densities and selected stands ...")
-        param = {'INPUT': den_polys, 'METHOD': 1, 'OUTPUT': 'TEMPORARY_OUTPUT'}
-        algoOutput = processing.run("native:fixgeometries", param, context=context, feedback=feedback, is_child_algorithm=True)
-        den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
+        den_polys = transform_geometries(den_polys, make_valid, feedback)
         param = {'INPUT': stands, 'METHOD': 1, 'OUTPUT': 'TEMPORARY_OUTPUT'}
         algoOutput = processing.run("native:fixgeometries", param, context=context, feedback=feedback,
                                     is_child_algorithm=True)

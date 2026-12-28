@@ -4,13 +4,15 @@
 # polygonize, zonalstatisticsfb), but work in memory and block by block.
 # *************************************************************************** #
 import math
+import os
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from osgeo import gdal, ogr
 from PyQt5.QtCore import QMetaType
 from qgis.analysis import QgsZonalStatistics
-from qgis.core import (NULL, QgsFeature, QgsField, QgsFields, QgsGeometry, QgsMemoryProviderUtils,
-                       QgsProcessingException, QgsRasterLayer, QgsRectangle,
+from qgis.core import (NULL, Qgis, QgsFeature, QgsField, QgsFields, QgsGeometry,
+                       QgsMemoryProviderUtils, QgsProcessingException, QgsRasterLayer, QgsRectangle,
                        QgsSpatialIndex, QgsWkbTypes)
 
 from tbk_qgis.tbk.general.polygon_pixels import PointInPolygon, pixel_centers_on_boundaries
@@ -143,6 +145,52 @@ def polygonize_density_classes(class_raster, den_classes, min_area, crs, feedbac
             features.append(feature)
     result.dataProvider().addFeatures(features)
     return result
+
+
+def transform_geometries(layer, function, feedback=None):
+    """
+    Memory layer (multi polygons) with function applied to each geometry of layer, features without a resulting
+    geometry are left out. Uses several threads: QGIS releases the Python interpreter during GEOS operations.
+    """
+    result = QgsMemoryProviderUtils.createMemoryLayer("transformed", layer.fields(),
+                                                      QgsWkbTypes.multiType(layer.wkbType()), layer.crs())
+    features = [f for f in layer.getFeatures() if f.hasGeometry()]
+    out_features = []
+    with ThreadPoolExecutor(max(1, min(4, os.cpu_count() or 1))) as executor:
+        for start in range(0, len(features), 500):
+            if feedback is not None and feedback.isCanceled():
+                break
+            part = features[start:start + 500]
+            for f, geom in zip(part, executor.map(function, [f.geometry() for f in part])):
+                if geom is None or geom.isNull() or geom.isEmpty():
+                    continue
+                geom.convertToMultiType()
+                f.setGeometry(geom)
+                out_features.append(f)
+    result.dataProvider().addFeatures(out_features)
+    return result
+
+
+def make_valid(geom):
+    """
+    As native:fixgeometries with METHOD 1 (structure) for polygons.
+    """
+    valid = geom.makeValid(Qgis.MakeValidMethod.Structure, False)
+    if not valid.isNull() and QgsWkbTypes.flatType(valid.wkbType()) == QgsWkbTypes.GeometryCollection:
+        polygons = [g for g in valid.asGeometryCollection() if g.type() == QgsWkbTypes.PolygonGeometry]
+        valid = QgsGeometry.collectGeometry(polygons) if polygons else QgsGeometry()
+    return valid
+
+
+def smooth_by_buffering(geom, distance):
+    """
+    Minus buffer by distance, then plus buffer by distance + 1.5 m: removes thin parts.
+    """
+    shrunk = geom.buffer(-distance, 5)
+    if shrunk.isNull() or shrunk.isEmpty():
+        return None
+    shrunk.convertToMultiType()
+    return shrunk.buffer(distance + 1.5, 5)
 
 
 def zonal_means(layer, group_field, rasters, feedback=None, block=1024):

@@ -331,6 +331,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
 
             num_regions = perimeter_layer.featureCount()
             log.info(f"Regionwise processing for {num_regions} regions with unique {fieldname_region}.")
+            _raise_open_files_limit(num_regions, log, feedback)
 
             # Create subfolder "regions" within result_dir
             regions_dir = os.path.join(bk_process_dir, 'regions')
@@ -1466,6 +1467,44 @@ def _worker_python():
             return candidate
     raise QgsProcessingException("No Python interpreter found for the region worker processes "
                                  "(set the environment variable TBK_WORKER_PYTHON, or use n_workers = 1)")
+
+
+# open files needed per region when merging the regions, measured: 2 per region and vector merge,
+# 1 per region and raster merge, plus margin
+OPEN_FILES_PER_REGION = 20
+OPEN_FILES_BASE = 200
+
+
+def _raise_open_files_limit(num_regions, log, feedback):
+    """Raise the limit of open files of this process (and its workers) to the maximum allowed.
+
+    Merging the regions opens each region's files again for each merge. QGIS keeps them open in its connection
+    pool, which closes idle connections only after 60 s, and only while an event loop runs (not during
+    processing). With many regions this exceeded the usual default of 1024 open files ("unable to open database
+    file"). Linux and macOS only; Windows has no such limit for these files.
+    """
+    try:
+        import resource
+    except ImportError:
+        return
+    needed = OPEN_FILES_BASE + OPEN_FILES_PER_REGION * num_regions
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = hard if hard != resource.RLIM_INFINITY else max(soft, 65536)
+    if sys.platform == 'darwin':
+        target = min(target, 10240)  # OPEN_MAX, setrlimit refuses more
+    if soft != resource.RLIM_INFINITY and soft < target:
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+            log.info(f"Raised the limit of open files from {soft} to {target}.")
+            soft = target
+        except (ValueError, OSError) as e:
+            log.warning(f"Could not raise the limit of open files ({soft}): {e}")
+    if soft != resource.RLIM_INFINITY and soft < needed:
+        message = (f"The limit of open files ({soft}) may be too low to merge {num_regions} regions (about {needed} "
+                   f"needed). Raise it before starting, e.g. 'ulimit -n {needed}' (may need a higher hard limit "
+                   f"in /etc/security/limits.conf).")
+        log.warning(message)
+        feedback.pushWarning(message)
 
 
 def _kill_process_tree(proc):

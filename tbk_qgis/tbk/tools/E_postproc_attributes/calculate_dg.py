@@ -196,13 +196,15 @@ def _float32_outwards(value, direction):
     return rounded
 
 
-def _classify_dg_layers(stands_dg, stand_fids, limits, vhm, dg_files, gdal_create_options, feedback, block_rows=1024):
+def _classify_dg_layers(stands_dg, stand_fids, limits, vhm, dg_files, gdal_create_options, feedback,
+                        block_pixels=1_000_000):
     """
     Write all DG layers (1 = covered, 0 = not covered, 255 = NoData) and count their pixels per stand.
 
     Each pixel gets the number of its stand once (rasterized in memory), the limits of the stand are then looked up
     in a table. That replaces one threshold raster + one raster calculator call per layer and the zonal statistics
-    per layer. Pixels outside the stands have the limits 0. Memory: about 20 bytes per pixel of block_rows rows.
+    per layer. Pixels outside the stands have the limits 0. Memory: about 20 bytes per pixel of a block of about
+    block_pixels pixels (whole rows).
 
     Returns a dictionary with the number of pixels per stand for each layer and "all" (all valid pixels), or None if
     canceled.
@@ -212,6 +214,7 @@ def _classify_dg_layers(stands_dg, stand_fids, limits, vhm, dg_files, gdal_creat
     nodata = band.GetNoDataValue()
     gt, xsize, ysize = ds.GetGeoTransform(), ds.RasterXSize, ds.RasterYSize
     dtype = band.ReadAsArray(0, 0, 1, 1).dtype
+    block_rows = max(16, block_pixels // xsize)
 
     # table of the limits per stand number (0 = outside), in the data type of the VHM
     def table(name):

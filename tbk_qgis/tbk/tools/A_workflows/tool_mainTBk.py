@@ -10,7 +10,7 @@ from qgis.PyQt.QtWidgets import QApplication
 from qgis._core import QgsProcessingFeatureSourceDefinition, QgsFeatureRequest, QgsVectorLayer, QgsVectorFileWriter, \
     QgsFeature, QgsProject, QgsProcessingException, QgsProcessingParameterBoolean, \
     QgsProcessingMultiStepFeedback, QgsProcessingParameterField, QgsWkbTypes, QgsProcessingParameterNumber, \
-    QgsApplication
+    QgsApplication, QgsProcessingUtils
 
 from tbk_qgis.tbk.general.tbk_utilities import (getVectorSaveOptions, dict_diff, finalize_TBk, SubprocessTimer,
                                                 write_tbk_gpkg_metadata, raster_window_vrt, embed_tbk_styles,
@@ -38,6 +38,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import timedelta
 ogr.UseExceptions()  # To avoid warnings, though this isn't necessary in future versions.
@@ -1522,6 +1523,8 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
     QGIS running _process_region for one region). Largest regions start first. Each worker writes its
     output to regions/<R>/region_worker.log. A failing region does not stop the others. A worker without
     log output or progress for WORKER_STALL_TIMEOUT_S is killed and retried once, then counted as failed.
+    Each worker gets its own temporary folder (inside the one of this QGIS), deleted as soon as it ends:
+    workers skip the QGIS teardown, so they cannot clean up themselves.
     Returns the list of failed regions [(name, log path)], or None if cancelled (workers are killed).
     """
     python = _worker_python()
@@ -1543,6 +1546,7 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
     n_done = 0
     failed = []
     start_time = time.time()
+    temp_root = tempfile.mkdtemp(prefix='workers_', dir=QgsProcessingUtils.tempFolder())
     try:
         while pending or running:
             if feedback.isCanceled():
@@ -1570,6 +1574,9 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
                 if attempts[job['region_name']] > 1:
                     log_file.write(f"\n=== Retry {attempts[job['region_name']]} (previous attempt stalled) ===\n")
                     log_file.flush()
+                temp_dir = os.path.join(temp_root, str(job['index']))
+                os.makedirs(temp_dir, exist_ok=True)
+                env.update(TMPDIR=temp_dir, TEMP=temp_dir, TMP=temp_dir)
                 proc = subprocess.Popen([python, worker_script, job_file], stdout=log_file,
                                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
                                         cwd=job['region_root_dir'], **popen_kwargs)
@@ -1597,6 +1604,7 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
                     _kill_process_tree(proc)
                     log_file.close()
                     del running[name]
+                    shutil.rmtree(os.path.join(temp_root, str(job['index'])), ignore_errors=True)
                     stalled = str(timedelta(seconds=round(time.time() - activity[name][1])))
                     if attempts[name] < WORKER_MAX_ATTEMPTS:
                         feedback.pushWarning(f"Region {name}: worker stalled (no log output or progress for {stalled}), "
@@ -1608,6 +1616,7 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
                 else:
                     log_file.close()
                     del running[name]
+                    shutil.rmtree(os.path.join(temp_root, str(job['index'])), ignore_errors=True)
                 region_elapsed = str(timedelta(seconds=round(time.time() - start)))
                 if returncode == 0:
                     n_done += 1
@@ -1631,6 +1640,7 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
             if proc.poll() is None:
                 _kill_process_tree(proc)
             log_file.close()
+        shutil.rmtree(temp_root, ignore_errors=True)
     return failed
 
 

@@ -696,7 +696,7 @@ class TBkPostprocessExtractPerimeter(TBkProcessingAlgorithmToolG):
                         (ds in [vhm_10m_path, vhm_150cm_path, vhm_detail_path] and vhm_clip_by_extent)):
                     param = {
                         'INPUT': dataset_in,
-                        'PROJWIN': extraction_perimeter_raster[str(res_i)].extent(),
+                        'PROJWIN': extraction_perimeter_raster[str(res_i)],
                         'OVERCRS': False,
                         'NODATA': None,
                         'OPTIONS': gdal_create_options,

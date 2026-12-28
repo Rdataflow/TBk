@@ -505,133 +505,152 @@ class TBkStandDelineationAlgorithm(TBkProcessingAlgorithmToolC):
                         hmax,
                         feedback=None):
 
+        """
+        Region growing from the highest pixel downwards. Works on whole rings of the breadth-first queue instead
+        of pixel by pixel: once the reference value of a stand is set (after its first window), the cells that can
+        join it do not change any more, so a ring can be evaluated in one go. The order of the queue (and with it
+        the position of the highest tree) is the same as in the pixel by pixel version.
+        """
         log = logging.getLogger(self.name())
-        progress_print_step = len(sorted_vhm_data) / 10
-        next_print_threshold = progress_print_step
+        rows_n, cols_n = vhm_data.shape
+        n_pixels = len(sorted_vhm_data)
 
-        def log_progress(i, value):
-            log.info(f"{round(i / progress_print_step) * 10}% pixels classified --> "
-                     f"({i} from {len(sorted_vhm_data)}), value {round(value, 1)}, standNbr {stand_nbr}")
+        # arrays with a NaN margin as wide as the largest half window: cells outside the raster never match
+        max_window = helper.getWindowSize(np.nanmax(vhm_data)) if n_pixels else 3
+        pad = max_window // 2
+        width = cols_n + 2 * pad
+        vhm = np.pad(vhm_data, pad, constant_values=np.nan)
+        # Pixels closer to the upper/left raster edge than the half window are not grown from (as before:
+        # their window starts at a negative index and is empty)
+        vhm_shape = vhm.shape
+        vhm = vhm.ravel()
+        stand_flat = np.pad(stand, pad).ravel()
+        zone_flat = None if (zone == zone.flat[0]).all() else np.pad(zone, pad).ravel()
+        windows = {}
+        for s in range(3, max_window + 1, 2):
+            h = s // 2
+            offsets = (np.arange(-h, h + 1)[:, None] * width + np.arange(-h, h + 1)[None, :]).ravel()
+            windows[s] = (offsets, int(round(s * s * min_valid_cells)))
 
-        # loop over all pixels, starting with the biggest value
-        for i, (value, row, col) in enumerate(sorted_vhm_data):
+        # seeds: pixels of sorted_vhm_data (highest first) as flat index and value
+        seed_values = sorted_vhm_data[:, 0]
+        seed_rows = sorted_vhm_data[:, 1].astype(np.int64)
+        seed_cols = sorted_vhm_data[:, 2].astype(np.int64)
+        seeds = (seed_rows + pad) * width + seed_cols + pad
+        seed_window = np.array([helper.getWindowSize(v) for v in np.unique(seed_values)], dtype=int)[
+            np.unique(seed_values, return_inverse=True)[1]] if n_pixels else np.zeros(0, dtype=int)
+        lower = (seed_values - seed_values * min_tol) - min_corr
+        upper = (seed_values + seed_values * max_tol) + max_corr
 
-            # Check for cancellation between pixels (never mid-region-growing) so a "Cancel" click
-            # actually stops this loop instead of only being noticed once it returns on its own -
-            # this loop is the single longest-running, least interruptible part of TBk (can run for
-            # many minutes on a large VHM raster) and previously had no feedback object at all.
-            if feedback is not None and feedback.isCanceled():
-                log.info(f"Canceled by user after {i} of {len(sorted_vhm_data)} pixels")
-                break
-
-            # log every 10 % of pixel processed
-            if i >= next_print_threshold:
-                log_progress(i, value)
-                next_print_threshold += progress_print_step
-
-            # proceed if not already classified
-            if stand[row, col] == 0 and value > 0:
-                # store starting pixel value since it is later updated if the counter == 1
-                start_value = value
-
-                # lists to process
-                rows_todo = [row]
-                cols_todo = [col]
-
-                # lists processed
-                rows_classified = []
-                cols_classified = []
-
-                counter = 0
-                while rows_todo:
-                    row, col = rows_todo[0], cols_todo[0]
-
-                    # calculate window size
-                    if counter < 2:
-                        s = helper.getWindowSize(value)
-
-                    # get matrix subsets
-                    vhm_data_sub = helper.get_matrix_subset(vhm_data, row, col, s)
-                    stand_sub = helper.get_matrix_subset(stand, row, col, s)
-                    zone_sub = helper.get_matrix_subset(zone, row, col, s)
-
-                    # create True / False matrices
-                    m_tol = helper.get_similar_neighbours(vhm_data_sub, value, min_tol, max_tol, min_corr, max_corr)
-                    m_stand = np.logical_or(stand_sub == 0, stand_sub == stand_nbr)
-                    m_zone = zone_sub == zone[row, col]
-
-                    # get coniferous matrix if raster is provided
-                    m_coniferous = np.ones(m_tol.shape, dtype=bool)
+        # Pre-selection of the seeds: the number of similar cells in the window can only get smaller with the
+        # stands classified before, so seeds with too few of them from the start can be skipped
+        conif_low = conif_high = None
+        seed_conif = np.zeros(n_pixels, dtype=np.int8)  # 1: broadleaved, 2: coniferous
+        if coniferous_data is not None:
+            conif = np.pad(coniferous_data, pad, constant_values=-1).ravel()
+            conif_low = (conif >= 0) & (conif <= 50)
+            conif_high = (conif >= 50) & (conif <= 100)
+        candidate = np.zeros(n_pixels, dtype=bool)
+        for s, (offsets, min_count) in windows.items():
+            of_size = np.flatnonzero((seed_window == s) & (seed_rows >= s // 2) & (seed_cols >= s // 2))
+            for part in np.array_split(of_size, len(of_size) // 200000 + 1):
+                idx, lo, up = seeds[part], lower[part], upper[part]
+                count, count_low, count_high = (np.zeros(len(part), dtype=np.int32) for _ in range(3))
+                conif_sum = np.zeros(len(part), dtype=np.int64)
+                for offset in offsets:
+                    cells = idx + offset
+                    v = vhm[cells]
+                    similar = (v >= lo) & (v <= up)
+                    count += similar
                     if coniferous_data is not None:
-                        coniferous_sub = helper.get_matrix_subset(coniferous_data, row, col, s)
-                        # initialize coniferous mean on first iteration
-                        if counter == 0:
-                            # only consider pixels that are within similar height threshold
-                            if coniferous_sub[m_tol].size:
-                                coniferous_mean = np.mean(coniferous_sub[m_tol])
-                            else:
-                                # ensure coniferous_mean is initialized. With 50 it won't trigger seperate delineation
-                                coniferous_mean = 50
-                        m_coniferous = helper.get_similar_neighbours_coniferous(coniferous_sub, coniferous_mean)
+                        conif_sum += np.where(similar, conif[cells], 0)
+                        count_low += similar & conif_low[cells]
+                        count_high += similar & conif_high[cells]
+                if coniferous_data is not None:
+                    mean = np.where(count > 0, conif_sum / np.maximum(count, 1), 50)
+                    low, high = (mean >= 0) & (mean <= 20), (mean >= 80) & (mean <= 100)
+                    seed_conif[part] = np.where(low, 1, np.where(high, 2, 0))
+                    count = np.where(low, count_low, np.where(high, count_high, 0))
+                candidate[part] = count > min_count
 
-                    # combine matrices to get final filters
-                    m_comb = m_tol & m_stand & m_zone & m_coniferous
-                    m_expand = m_tol & (stand_sub == 0) & m_zone & m_coniferous
+        candidates = np.flatnonzero(candidate)
+        log.info(f"{len(candidates)} of {n_pixels} pixels are possible starting points")
+        progress_step = max(1, len(candidates) // 10)
+        for n, i in enumerate(candidates.tolist()):
+            # check for cancellation between stands
+            if n % 256 == 0 and feedback is not None and feedback.isCanceled():
+                log.info(f"Canceled by user after {n} of {len(candidates)} starting points")
+                break
+            if n % progress_step == 0 and n:
+                log.info(f"{n // progress_step * 10}% of the starting points processed, "
+                         f"value {round(float(seed_values[i]), 1)}, standNbr {stand_nbr}")
 
-                    # check if enough similar cells found -> start searching for more, otherwise skip entry pixel
-                    if np.sum(m_comb) > int(round(s * s * min_valid_cells)):
-                        counter += 1
-                        # classify already found pixels -> reference to stand matrix
-                        stand_sub[m_comb] = stand_nbr
+            seed = seeds[i]
+            if stand_flat[seed] != 0:
+                continue
 
-                        # calculate new check value
-                        if counter == 1:
-                            value = np.mean(vhm_data_sub[m_comb])
+            # first window: similar to the starting pixel
+            offsets, min_count = windows[seed_window[i]]
+            cells = seed + offsets
+            v = vhm[cells]
+            match = (v >= lower[i]) & (v <= upper[i]) & (stand_flat[cells] == 0)
+            conif_ok = None
+            if coniferous_data is not None:
+                conif_ok = conif_low if seed_conif[i] == 1 else conif_high
+                match &= conif_ok[cells]
+            if zone_flat is not None:
+                match &= zone_flat[cells] == zone_flat[seed]
+            if np.count_nonzero(match) <= min_count:
+                continue
+            ring = cells[match]
+            stand_flat[ring] = stand_nbr
+            queue = [seed.reshape(1), ring]
 
-                        # add cell coordinates to processing lists
-                        r_sub, c_sub = np.ogrid[row - s // 2: row + s // 2 + 1, col - s // 2: col + s // 2 + 1]
+            # reference value for all further windows: mean of the first one
+            value = np.mean(v[match])
+            window = helper.getWindowSize(value)
+            offsets, min_count = windows[window]
+            half = window // 2
+            lo = (value - value * min_tol) - min_corr
+            up = (value + value * max_tol) + max_corr
 
-                        m_r_sub = np.repeat(r_sub, s).reshape(s, s)
-                        m_c_sub = np.repeat(c_sub, s).reshape(s, s).T
+            while ring.size:
+                cells = ring[:, None] + offsets
+                v = vhm[cells]
+                s_cells = stand_flat[cells]
+                free = s_cells == 0
+                match = (v >= lo) & (v <= up) & (free | (s_cells == stand_nbr))
+                if conif_ok is not None:
+                    match &= conif_ok[cells]
+                if zone_flat is not None:
+                    match &= zone_flat[cells] == zone_flat[ring][:, None]
+                grow = np.count_nonzero(match, axis=1) > min_count
+                if half and pad:
+                    grow &= (ring // width - pad >= half) & (ring % width - pad >= half)
+                new = cells[grow][(match & free)[grow]]
+                if new.size == 0:
+                    break
+                # keep the first occurrence of each cell, in queue order
+                new = new[np.sort(np.unique(new, return_index=True)[1])]
+                stand_flat[new] = stand_nbr
+                queue.append(new)
+                ring = new
 
-                        # To make sure that no cells outside the raster will be added to the todo_lists
-                        if m_r_sub.size != m_expand.shape[0] or m_c_sub.size != m_expand.shape[1]:
-                            m_r_sub = m_r_sub[0:m_expand.shape[0], 0:m_expand.shape[1]]
-                            m_c_sub = m_c_sub[0:m_expand.shape[0], 0:m_expand.shape[1]]
+            classified = np.concatenate(queue)
+            # a minimum amount of pixels is needed, otherwise reset classification
+            if len(classified) - 1 >= min_cells_per_stand:
+                rows, cols = classified // width - pad, classified % width - pad
+                # hmax: starting value of the stand, hdom: mean height of all its cells
+                hmax_stand = seed_values[i]
+                hdom_stand = np.mean(vhm[classified])
+                stands.append([stand_nbr, hmax_stand, hdom_stand])
+                hmax[rows[-1], cols[-1]] = hmax_stand
+                hdom[rows, cols] = hdom_stand
+                stand_nbr += 1
+            else:
+                stand_flat[classified] = 0
 
-                        rows_todo.extend(m_r_sub[m_expand])
-                        cols_todo.extend(m_c_sub[m_expand])
-
-                    # add to finished list
-                    rows_classified.append(rows_todo[0])
-                    cols_classified.append(cols_todo[0])
-
-                    #  remove processed entries
-                    rows_todo.pop(0)
-                    cols_todo.pop(0)
-
-                # because of last iteration which was not successful but still added to the list
-                classified_pixels = len(rows_classified) - 1
-
-                # a minimum amount of pixels is needed, otherwise reset classification
-                #       stand numbers are already stored in stand, as the subset is a reference to the main matrix
-                if classified_pixels >= min_cells_per_stand:
-                    # get hmax, which is the initial value for this stand (crystallisation point)
-                    hmax_stand = start_value
-                    # get hdom, which is the mean height of all classified cells within the stand
-                    hdom_stand = np.mean(vhm_data[rows_classified, cols_classified])
-
-                    # add stand information to the list
-                    stands.append([stand_nbr, hmax_stand, hdom_stand])
-
-                    # store information as arrays
-                    hmax[row, col] = hmax_stand
-                    hdom[rows_classified, cols_classified] = hdom_stand
-
-                    stand_nbr += 1
-                else:
-                    # reset classification
-                    stand[rows_classified, cols_classified] = 0
+        stand[:] = stand_flat.reshape(vhm_shape)[pad:pad + rows_n, pad:pad + cols_n]
         return stand, stand_nbr, stands, hdom, hmax
 
     @staticmethod

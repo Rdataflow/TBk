@@ -138,7 +138,7 @@ def run_stand_classification(workingRoot,
     data[data == nodata_value] = -128
 
     # Get sorted list of pixel values (biggest value=largest tree on top)
-    dataList = CH.getSortedList(data, data.size)
+    dataList = [[value, int(row), int(col)] for value, row, col in CH.getSortedList(data, data.size)]
 
     # Init stand, hmax, hdom arrays
     stand = np.zeros(data.shape, dtype=int)

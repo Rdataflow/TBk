@@ -47,15 +47,11 @@ class ClassificationHelper:
     # getSortedList
     @staticmethod
     def getSortedList(data, count):
-        rows = data.shape[0]
-        cols = data.shape[1]
-        dataList = list()
-        for y in range(rows):
-            for x in range(cols):
-                if (data[y, x] > 0):
-                    dataList.append([data[y, x], y, x])
-        dataList.sort(reverse=True)
-        return dataList[:count]
+        # array with the columns value, row, col of all cells > 0, highest value first (ties: highest row, col first)
+        rows, cols = numpy.nonzero(data > 0)
+        values = data[rows, cols]
+        order = numpy.lexsort((cols, rows, values))[::-1][:count]
+        return numpy.column_stack((values[order], rows[order], cols[order]))
 
     ################################################
     """ getWindowSize

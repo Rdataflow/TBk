@@ -37,7 +37,7 @@ from qgis.core import QgsProcessingUtils
 import processing
 
 from tbk_qgis.tbk.general.tbk_utilities import *
-from tbk_qgis.tbk.tools.F_additional_modules.local_density_raster import density_class_raster, write_class_mask
+from tbk_qgis.tbk.tools.F_additional_modules.local_density_raster import density_class_raster, polygonize_density_classes
 from tbk_qgis.tbk.tools.F_additional_modules.tbk_qgis_processing_algorithm_toolsF import TBkProcessingAlgorithmToolF
 
 
@@ -495,53 +495,11 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         class_raster = density_class_raster(path_dg, den_classes, feedback)
         if class_raster is None:  # canceled
             return {}
-        feedback.setProgress(15)
-
-        # list to gather polygons of oll density classes
-        den_polys = []
-
-        for cl_idx, cl in enumerate(den_classes):
-            log(f"[{elapsed()}] polygonize density class {cl_idx + 1}/{n_cl} ({cl['class']}) ...")
-            feedback.setProgress(15 + round(cl_idx / n_cl * 20))
-            cl_ = str(cl["class"])
-
-            # raster of this class: 1 = within density range, else no data
-            recl = os.path.join(QgsProcessingUtils.tempFolder(), f"density_class_{os.getpid()}_{cl_idx}.tif")
-            write_class_mask(class_raster, cl_idx, recl)
-
-            # polygonize
-            param = {'INPUT': recl, 'BAND': 1, 'FIELD': 'DN', 'EIGHT_CONNECTEDNESS': False, 'EXTRA': '',
-                     'OUTPUT': 'TEMPORARY_OUTPUT'}
-            algoOutput = processing.run("gdal:polygonize", param, context=context, feedback=feedback, is_child_algorithm=True)
-            polys_cl = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
-            # f_save_as_gpkg(polys_cl, "0_class_" + cl_)
-            gdal.Unlink(recl)
-
-            # add density class as attribute
-            param = {'INPUT': polys_cl, 'FIELD_NAME': 'class', 'FIELD_TYPE': 2, 'FIELD_LENGTH': 0,
-                     'FIELD_PRECISION': 0, 'FORMULA': "to_string( '" + cl_ + "' )", 'OUTPUT': 'TEMPORARY_OUTPUT'}
-            algoOutput = processing.run("native:fieldcalculator", param, context=context, feedback=feedback, is_child_algorithm=True)
-            polys_cl = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
-            # f_save_as_gpkg(polys_cl, "3_class_" + cl_)
-
-            den_polys.append(polys_cl)
-
+        # polygons of all density classes in one layer
+        den_polys = polygonize_density_classes(class_raster, den_classes, min_size_clump, dg.crs(), feedback,
+                                               lambda msg: log(f"[{elapsed()}] {msg}"))
         class_raster = None
-
-        # merge listed layers with density polygons of different classes
-        log(f"[{elapsed()}] merge local densities of all classes ...")
-        param = {'LAYERS': den_polys, 'CRS': None, 'OUTPUT': 'TEMPORARY_OUTPUT'}
-        algoOutput = processing.run("native:mergevectorlayers", param, context=context, feedback=feedback, is_child_algorithm=True)
-        den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
-
-        log(f"[{elapsed()}] assign unique fids to merged density polygons ...")
-        # overwrite fid of merged density polygons with unique values ...
-        param ={'INPUT': den_polys, 'FIELD_NAME': 'fid', 'FIELD_TYPE': 1, 'FIELD_LENGTH': 0, 'FIELD_PRECISION': 0,
-                'FORMULA': '@row_number', 'OUTPUT': 'TEMPORARY_OUTPUT'}
-        algoOutput = processing.run("native:fieldcalculator", param, context=context, feedback=feedback, is_child_algorithm=True)
-        den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
-        # f_save_as_gpkg(den_polys, "den_polys_polygonized") # ... in order make them exportable without complain and not ...
-                                                             # ... just those features inherited form the 1st element of above merged list
+        feedback.setProgress(35)
 
         # remove holes smaller than threshold
         if holes_thresh > 0:
@@ -594,11 +552,6 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         # drop local densities having zero area
         param = {'INPUT': den_polys, 'EXPRESSION': '$area > 0', 'OUTPUT': 'TEMPORARY_OUTPUT'}
         algoOutput = processing.run("native:extractbyexpression", param, context=context, feedback=feedback, is_child_algorithm=True)
-        den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
-
-        # drop attributes DN (added by gdal:polygonize), layer & path (added by native:mergevectorlayers)
-        param = {'INPUT': den_polys, 'COLUMN': ['DN', 'layer', 'path'], 'OUTPUT': 'TEMPORARY_OUTPUT'}
-        algoOutput = processing.run("native:deletecolumn", param, context=context, feedback=feedback, is_child_algorithm=True)
         den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
 
         if save_unclipped:

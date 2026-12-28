@@ -1,13 +1,15 @@
 # *************************************************************************** #
 # Raster and geometry helpers of «TBk postprocess local density».
 # They give the same results as the GRASS / QGIS / GDAL algorithms used before (r.neighbors,
-# reclassifybytable), but work in memory.
+# reclassifybytable, polygonize), but work in memory.
 # *************************************************************************** #
 import math
 
 import numpy as np
-from osgeo import gdal
-from qgis.core import QgsProcessingException
+from osgeo import gdal, ogr
+from PyQt5.QtCore import QMetaType
+from qgis.core import (QgsFeature, QgsField, QgsFields, QgsGeometry, QgsMemoryProviderUtils, QgsProcessingException,
+                       QgsWkbTypes)
 
 
 def density_class_raster(dg_path, den_classes, feedback=None, block_rows=1024):
@@ -73,14 +75,67 @@ def density_class_raster(dg_path, den_classes, feedback=None, block_rows=1024):
     return out
 
 
-def write_class_mask(class_raster, bit, path):
+def polygonize_density_classes(class_raster, den_classes, min_area, crs, feedback=None, log=None):
     """
-    GeoTIFF with 1 for the pixels of a class (bit of the result of density_class_raster()), else NoData.
+    Polygons of all density classes in one memory layer (fields fid and class). Polygons that can not reach min_area
+    even without any hole are left out right away (typically most of them: single pixels and small groups).
     """
+    fields = QgsFields()
+    fields.append(QgsField("fid", QMetaType.LongLong))
+    fields.append(QgsField("class", QMetaType.QString))
+    result = QgsMemoryProviderUtils.createMemoryLayer("density_classes", fields, QgsWkbTypes.Polygon, crs)
     bits = class_raster.GetRasterBand(1).ReadAsArray()
-    out = gdal.GetDriverByName('GTiff').Create(path, class_raster.RasterXSize, class_raster.RasterYSize, 1,
-                                               gdal.GDT_Byte, ['TILED=YES', 'COMPRESS=DEFLATE', 'BIGTIFF=IF_SAFER'])
-    out.SetGeoTransform(class_raster.GetGeoTransform())
-    out.SetProjection(class_raster.GetProjection())
-    out.GetRasterBand(1).SetNoDataValue(0)
-    out.GetRasterBand(1).WriteArray(((bits >> bits.dtype.type(bit)) & 1).astype(np.uint8))
+    mem_driver = ogr.GetDriverByName('MEM') or ogr.GetDriverByName('Memory')  # name before GDAL 3.11
+
+    # classes without any common pixel are polygonized together (neighbouring classes share the pixels exactly on
+    # their limit, classes with different windows usually overlap)
+    combinations = np.flatnonzero(np.bincount(bits.ravel())) if bits.dtype == np.uint8 else np.unique(bits)
+    combinations = [int(c) for c in combinations]
+    passes = []
+    for i in range(len(den_classes)):
+        for members in passes:
+            if not any(c >> i & 1 and any(c >> k & 1 for k in members) for c in combinations):
+                members.append(i)
+                break
+        else:
+            passes.append([i])
+
+    found = {i: [] for i in range(len(den_classes))}
+    for members in passes:
+        if feedback is not None and feedback.isCanceled():
+            break
+        if log is not None:
+            log(f"polygonize density class(es) {', '.join(den_classes[i]['class'] for i in members)} ...")
+        values = np.zeros(bits.shape, dtype=np.uint8)
+        for value, i in enumerate(members, 1):
+            values[(bits >> bits.dtype.type(i)) & 1 == 1] = value
+        if not values.any():
+            continue
+        values_ds = gdal.GetDriverByName('MEM').Create('', class_raster.RasterXSize, class_raster.RasterYSize, 1,
+                                                       gdal.GDT_Byte)
+        values_ds.SetGeoTransform(class_raster.GetGeoTransform())
+        values_ds.GetRasterBand(1).WriteArray(values)
+        del values
+        polygons_ds = mem_driver.CreateDataSource('')
+        polygons = polygons_ds.CreateLayer('polygons', None, ogr.wkbPolygon)
+        polygons.CreateField(ogr.FieldDefn('value', ogr.OFTInteger))
+        gdal.Polygonize(values_ds.GetRasterBand(1), values_ds.GetRasterBand(1), polygons, 0)
+        values_ds = None
+        for f in polygons:
+            geom = f.GetGeometryRef()
+            # (1 % tolerance: the area filter afterwards may measure on the ellipsoid)
+            if geom.GetGeometryRef(0).GetArea() > min_area * 0.99:
+                qgs_geom = QgsGeometry()
+                qgs_geom.fromWkb(bytes(geom.ExportToWkb()))
+                found[members[f.GetField(0) - 1]].append(qgs_geom)
+        polygons = polygons_ds = None
+
+    features = []
+    for i, cl in enumerate(den_classes):
+        for geom in found[i]:
+            feature = QgsFeature(fields)
+            feature.setAttributes([len(features) + 1, cl["class"]])
+            feature.setGeometry(geom)
+            features.append(feature)
+    result.dataProvider().addFeatures(features)
+    return result

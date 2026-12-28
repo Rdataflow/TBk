@@ -59,7 +59,7 @@ def calculate_dg(working_root,
                  dg_dir,
                  vhm,
                  del_tmp=True,
-                 gdal_create_options='COMPRESS=DEFLATE|PREDICTOR=2',
+                 gdal_create_options='COMPRESS=DEFLATE',
                  context=None,
                  feedback=None,
                  work_extent_buffer=25.0):

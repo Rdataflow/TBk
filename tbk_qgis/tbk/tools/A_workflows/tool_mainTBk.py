@@ -1616,7 +1616,7 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
 DG_LAYER_FILES = ["dg_layer.tif", "dg_layer_ks.tif", "dg_layer_us.tif", "dg_layer_ms.tif", "dg_layer_os.tif",
                   "dg_layer_ueb.tif"]
 DG_NODATA = 255
-DG_CREATE_OPTIONS = ['TILED=YES', 'COMPRESS=DEFLATE', 'PREDICTOR=2', 'BIGTIFF=IF_SAFER', 'NUM_THREADS=ALL_CPUS']
+DG_CREATE_OPTIONS = ['TILED=YES', 'COMPRESS=DEFLATE', 'BIGTIFF=IF_SAFER', 'NUM_THREADS=ALL_CPUS']
 
 
 DIFF_NODATA = -32768  # diff_hdom_vhm (Int16)

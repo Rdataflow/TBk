@@ -54,7 +54,7 @@ def add_coniferous_proportion(working_root,
                               calc_main_layer,
                               tbk_result_dir,
                               del_tmp=True,
-                              gdal_create_options='COMPRESS=DEFLATE|PREDICTOR=2',
+                              gdal_create_options='COMPRESS=DEFLATE',
                               context=None,
                               feedback=None):
     # feedback=None (e.g. Y_legacy callers) still gets the Start/step/Finished lines in the

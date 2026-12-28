@@ -250,7 +250,7 @@ def get_raster_metadata(raster):
 
 
 # Function to copy a GeoTIFF raster
-def copy_raster_tiff(in_raster, out_raster, gdal_create_options='COMPRESS=DEFLATE|PREDICTOR=2'):
+def copy_raster_tiff(in_raster, out_raster, gdal_create_options='COMPRESS=DEFLATE'):
     driver = gdal.GetDriverByName('GTiff')
     in_ds = gdal.Open(in_raster)
     out_ds = driver.CreateCopy(out_raster, in_ds, 0, options=gdal_co_to_list(gdal_create_options))

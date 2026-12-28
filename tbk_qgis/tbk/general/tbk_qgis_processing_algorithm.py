@@ -73,7 +73,7 @@ class TBkProcessingAlgorithm(QgsProcessingAlgorithm):
     """
 
     GDAL_CREATE_OPTIONS = 'gdal_create_options'
-    _GDAL_CREATE_OPTIONS_DEFAULT = 'COMPRESS=DEFLATE|PREDICTOR=2'
+    _GDAL_CREATE_OPTIONS_DEFAULT = 'COMPRESS=DEFLATE'
 
     # GRASS algorithms (short names) a tool always needs; checked in prepareAlgorithm() so a run
     # without GRASS stops right away instead of in the middle of the workflow

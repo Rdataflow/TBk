@@ -466,8 +466,7 @@ class ClassificationHelper:
 
         # Define compression options
         compress_options = [
-            "COMPRESS=DEFLATE",
-            "PREDICTOR=2"
+            "COMPRESS=DEFLATE"
         ]
 
         # Get rows and columns from the data array

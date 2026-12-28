@@ -13,8 +13,10 @@ Two results can be compared with compare_results.py.
 import argparse
 import os
 import pathlib
+import shutil
 import sys
 import time
+import traceback
 
 import toml
 
@@ -33,7 +35,7 @@ for item in args.set:
 os.makedirs(config['output_root'], exist_ok=True)
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from qgis.core import QgsApplication, QgsProcessingFeedback
+from qgis.core import QgsApplication, QgsProcessingFeedback, QgsProcessingUtils
 
 QgsApplication.setPrefixPath(os.environ.get('QGIS_PREFIX_PATH', '/usr'), True)
 qgs = QgsApplication([], False)
@@ -59,7 +61,15 @@ parameters = {p.name(): p.defaultValue() for p in algorithm.parameterDefinitions
 parameters.update(config)
 
 start = time.time()
-processing.run('TBk:Generate BK', parameters, feedback=QgsProcessingFeedback())
-print(f"Finished in {time.time() - start:.1f} s: {config['output_root']}")
+exit_code = 0
+try:
+    processing.run('TBk:Generate BK', parameters, feedback=QgsProcessingFeedback())
+    print(f"Finished in {time.time() - start:.1f} s: {config['output_root']}")
+except BaseException:
+    traceback.print_exc()
+    exit_code = 1
+# skip the QGIS cleanup, which can crash without GUI, but delete its temporary folder
+shutil.rmtree(QgsProcessingUtils.tempFolder(), ignore_errors=True)
 sys.stdout.flush()
-os._exit(0)  # skip the QGIS cleanup, which can crash without GUI
+sys.stderr.flush()
+os._exit(exit_code)

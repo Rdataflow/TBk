@@ -419,19 +419,6 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
                 _mark_step_output_done(output_vector, feedback)
                 print(f"Successfully saved perimeter {region_name} to {output_vector}")
 
-            # small regions skip the buffered perimeter and raster clipping entirely - they're
-            # only needed as inputs to the stand delineation chain, which the fast path
-            # doesn't run (it reads hmax/hdom straight off the un-clipped VHM_10m instead)
-            if not is_small_region and (overwrite or not _step_output_done(perimeter_buffered)):
-                # --- Create buffered perimeter feature layer
-                if os.path.exists(perimeter_buffered):
-                    os.remove(perimeter_buffered)
-
-                _write_single_feature_gpkg(perimeter_layer, region_geom.buffer(11, 5), feature.attributes(),
-                                            "perimeter_buffered", perimeter_buffered)
-                _mark_step_output_done(perimeter_buffered, feedback)
-                print(f"Successfully saved buffered perimeter to {perimeter_buffered}")
-
             region_jobs.append({
                 'index': i, 'total': len(features_sorted), 'region_name': str(region_name),
                 'region_root_dir': region_root_dir, 'perimeter': output_vector,
@@ -883,7 +870,8 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
 
 
 import os
-from qgis.core import QgsVectorLayer, QgsVectorFileWriter, QgsProject, QgsFeature, QgsField, NULL, edit
+from qgis.core import QgsVectorLayer, QgsVectorFileWriter, QgsProject, QgsFeature, QgsField, NULL, edit, \
+    QgsGeometry, QgsMultiPolygon, QgsPolygon, QgsSpatialIndex
 from qgis.PyQt.QtCore import QMetaType
 
 
@@ -924,6 +912,69 @@ def _write_single_feature_gpkg(source_layer, geometry, attributes, layer_name, o
     written_layer = QgsVectorLayer(output_path, layer_name, "ogr")
     if not written_layer.isValid() or written_layer.featureCount() == 0:
         raise QgsProcessingException(f"Wrote {output_path} but it contains no features")
+
+
+def _buffer_perimeter(geometry, distance, segments):
+    """
+    Same area as geometry.buffer(distance, segments), for perimeters with thousands of polygons and holes.
+
+    GEOS buffers a multipolygon as a whole, which gets disproportionately slow with the number of rings
+    (over a minute for large regions) and dropped whole polygons in one case (JU2, GEOS
+    3.12.2). Here each ring is buffered on its own: outer rings grow, holes shrink. A shrunk hole stays
+    inside its hole, so no overlay is needed to put a polygon together again. Only buffered polygons that
+    touch each other are then merged.
+    """
+    buffered = []
+    for part in geometry.asGeometryCollection():
+        polygon = part.constGet()
+        if QgsWkbTypes.flatType(part.wkbType()) != QgsWkbTypes.Polygon or polygon.numInteriorRings() == 0:
+            buffered.append(part.buffer(distance, segments))  # also lines and points left by makeValid()
+            continue
+        outer = QgsGeometry(QgsPolygon(polygon.exteriorRing().clone())).buffer(distance, segments)
+        result = QgsPolygon(outer.asGeometryCollection()[0].constGet())
+        for i in range(polygon.numInteriorRings()):
+            hole = QgsGeometry(QgsPolygon(polygon.interiorRing(i).clone())).buffer(-distance, segments)
+            for rest in hole.asGeometryCollection():
+                if not rest.isEmpty():
+                    result.addInteriorRing(rest.constGet().exteriorRing().clone())
+        buffered.append(QgsGeometry(result))
+
+    # groups of polygons that touch each other (union-find), starting with the most detailed polygons:
+    # their prepared geometry is then used for many comparisons
+    index = QgsSpatialIndex()
+    for i, polygon in enumerate(buffered):
+        index.addFeature(i, polygon.boundingBox())
+    group = list(range(len(buffered)))
+
+    def find(i):
+        while group[i] != i:
+            group[i] = group[group[i]]
+            i = group[i]
+        return i
+
+    order = sorted(group, key=lambda i: buffered[i].constGet().nCoordinates(), reverse=True)
+    rank = {i: k for k, i in enumerate(order)}
+    for i in order:
+        engine = None
+        for j in index.intersects(buffered[i].boundingBox()):
+            if rank[j] <= rank[i] or find(i) == find(j):
+                continue
+            if engine is None:
+                engine = QgsGeometry.createGeometryEngine(buffered[i].constGet())
+                engine.prepareGeometry()
+            if engine.intersects(buffered[j].constGet()):
+                group[find(j)] = find(i)
+
+    members = {}
+    for i in range(len(buffered)):
+        members.setdefault(find(i), []).append(buffered[i])
+    result = QgsMultiPolygon()
+    for polygons in members.values():
+        merged = polygons[0] if len(polygons) == 1 else QgsGeometry.unaryUnion(polygons)
+        for polygon in merged.asGeometryCollection():
+            if not polygon.isEmpty():
+                result.addGeometry(polygon.constGet().clone())
+    return QgsGeometry(result)
 
 
 def _build_small_region_stand_map(perimeter_layer, geom, region_area_m2, vhm_10m, gdal_create_options,
@@ -1047,15 +1098,27 @@ def _process_region(job, parameters, context, feedback, log_line):
         perimeter_layer = QgsVectorLayer(output_vector, "perimeter", "ogr")
         if not perimeter_layer.isValid():
             raise QgsProcessingException(f"Invalid region perimeter: {output_vector}")
-        region_geom = next(perimeter_layer.getFeatures()).geometry()
+        region_feature = next(perimeter_layer.getFeatures())
+        region_geom = region_feature.geometry()
 
     # Construct output file path for the clipped rasters
     vhm_10m_clipped = os.path.join(region_base_data_dir, 'VHM_10m.tif')
     mg_10m_clipped = os.path.join(region_base_data_dir, 'MG_10m.tif')
 
-    # small regions skip the raster clipping entirely - only needed as inputs to the stand
-    # delineation chain, which the fast path below doesn't run
+    # small regions skip the buffered perimeter and the raster clipping entirely - only needed as inputs
+    # to the stand delineation chain, which the fast path below doesn't run (it reads hmax/hdom straight
+    # off the un-clipped VHM_10m instead)
     if not is_small_region and not whole_perimeter:
+        # Buffered perimeter, created here and not in the main process: takes seconds for large regions,
+        # so the workers do it in parallel
+        if overwrite or not _step_output_done(perimeter_buffered):
+            if os.path.exists(perimeter_buffered):
+                os.remove(perimeter_buffered)
+            _write_single_feature_gpkg(perimeter_layer, _buffer_perimeter(region_geom, 11, 5),
+                                       region_feature.attributes(), "perimeter_buffered", perimeter_buffered)
+            _mark_step_output_done(perimeter_buffered, feedback)
+            print(f"Successfully saved buffered perimeter to {perimeter_buffered}")
+
         print(f"Clipping VHM10m / Coniferous raster with buffered perimeter")
 
         if overwrite or not _step_output_done(vhm_10m_clipped):

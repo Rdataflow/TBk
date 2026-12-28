@@ -95,7 +95,13 @@ def polygonize_density_classes(class_raster, den_classes, min_area, crs, feedbac
 
     # classes without any common pixel are polygonized together (neighbouring classes share the pixels exactly on
     # their limit, classes with different windows usually overlap)
-    combinations = np.flatnonzero(np.bincount(bits.ravel())) if bits.dtype == np.uint8 else np.unique(bits)
+    if bits.dtype == np.uint8:  # counted block by block: np.bincount() would copy the raster to int64 first
+        counts = np.zeros(256, dtype=np.int64)
+        for row in range(0, bits.shape[0], 256):
+            counts += np.bincount(bits[row:row + 256].ravel(), minlength=256)
+        combinations = np.flatnonzero(counts)
+    else:
+        combinations = np.unique(bits)
     combinations = [int(c) for c in combinations]
     passes = []
     for i in range(len(den_classes)):

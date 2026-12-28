@@ -1,15 +1,19 @@
 # *************************************************************************** #
 # Raster and geometry helpers of «TBk postprocess local density».
-# They give the same results as the GRASS / QGIS / GDAL algorithms used before (r.neighbors,
-# reclassifybytable, polygonize), but work in memory.
+# They give the same results as the GRASS / QGIS / GDAL algorithms used before (r.neighbors, reclassifybytable,
+# polygonize, zonalstatisticsfb), but work in memory and block by block.
 # *************************************************************************** #
 import math
 
 import numpy as np
 from osgeo import gdal, ogr
 from PyQt5.QtCore import QMetaType
-from qgis.core import (QgsFeature, QgsField, QgsFields, QgsGeometry, QgsMemoryProviderUtils, QgsProcessingException,
-                       QgsWkbTypes)
+from qgis.analysis import QgsZonalStatistics
+from qgis.core import (NULL, QgsFeature, QgsField, QgsFields, QgsGeometry, QgsMemoryProviderUtils,
+                       QgsProcessingException, QgsRasterLayer, QgsRectangle,
+                       QgsSpatialIndex, QgsWkbTypes)
+
+from tbk_qgis.tbk.general.polygon_pixels import PointInPolygon, pixel_centers_on_boundaries
 
 
 def density_class_raster(dg_path, den_classes, feedback=None, block_rows=1024):
@@ -139,3 +143,130 @@ def polygonize_density_classes(class_raster, den_classes, min_area, crs, feedbac
             features.append(feature)
     result.dataProvider().addFeatures(features)
     return result
+
+
+def zonal_means(layer, group_field, rasters, feedback=None, block=1024):
+    """
+    Mean of each raster per polygon, as in the QGIS zonal statistics (pixels with the center strictly inside).
+    rasters: {name: path}, layer: polygons, which should hardly overlap within a value of group_field.
+    Returns {name: list in the order of the features (None without any valid pixel)}, or None if canceled.
+    """
+    paths, rasters = rasters, {name: gdal.Open(path) for name, path in rasters.items()}
+    features = [(f.id(), f[group_field], f.geometry()) for f in layer.getFeatures()]
+    fids = [fid for fid, _, _ in features]
+    geometries = PointInPolygon(layer, fids)
+    mem_driver = ogr.GetDriverByName('MEM') or ogr.GetDriverByName('Memory')
+    groups = {}
+    for nr, (_, group, geom) in enumerate(features, 1):
+        groups.setdefault(group, []).append((nr, geom))
+
+    # rasters on the same grid are evaluated together
+    grids = {}
+    for name, ds in rasters.items():
+        grids.setdefault((ds.GetGeoTransform(), ds.RasterXSize, ds.RasterYSize), {})[name] = ds
+    sums = {name: np.zeros(len(features) + 1) for name in rasters}
+    counts = {name: np.zeros(len(features) + 1, dtype=np.int64) for name in rasters}
+
+    # polygons with their number, one layer per group
+    prepared = []
+    for members in groups.values():
+        mem = mem_driver.CreateDataSource('')
+        numbered = mem.CreateLayer('polygons', None, ogr.wkbUnknown)
+        numbered.CreateField(ogr.FieldDefn('nr', ogr.OFTInteger))
+        index = QgsSpatialIndex()
+        for nr, geom in members:
+            out = ogr.Feature(numbered.GetLayerDefn())
+            out.SetGeometry(ogr.CreateGeometryFromWkb(geom.asWkb().data()))
+            out.SetField('nr', nr)
+            numbered.CreateFeature(out)
+            index.addFeature(nr, geom.boundingBox())
+        prepared.append((mem, numbered, index))
+
+    for (gt, xsize, ysize), datasets in grids.items():
+        edges = []
+        for _, numbered, _ in prepared:
+            by_block = {}
+            for nr, r, c in zip(*(i.tolist() for i in pixel_centers_on_boundaries(numbered, gt, xsize, ysize))):
+                by_block.setdefault((r // block, c // block), set()).add((nr, r % block, c % block))
+            edges.append(by_block)
+        for row in range(0, ysize, block):
+            for col in range(0, xsize, block):
+                if feedback is not None and feedback.isCanceled():
+                    return None
+                rows, cols = min(block, ysize - row), min(block, xsize - col)
+                x0, y0 = gt[0] + col * gt[1], gt[3] + row * gt[5]
+                box = QgsRectangle(x0, y0 + rows * gt[5], x0 + cols * gt[1], y0)
+                data = {}
+                for (_, numbered, index), by_block in zip(prepared, edges):
+                    if not index.intersects(box):
+                        continue
+                    numbered.SetSpatialFilterRect(box.xMinimum(), box.yMinimum(), box.xMaximum(), box.yMaximum())
+                    nr_ds = gdal.GetDriverByName('MEM').Create('', cols, rows, 1, gdal.GDT_Int32)
+                    nr_ds.SetGeoTransform((x0, gt[1], 0, y0, 0, gt[5]))
+                    gdal.RasterizeLayer(nr_ds, [1], numbered, options=["ATTRIBUTE=nr"])
+                    nr = nr_ds.ReadAsArray()
+                    n_ds = gdal.GetDriverByName('MEM').Create('', cols, rows, 1, gdal.GDT_Byte)
+                    n_ds.SetGeoTransform(nr_ds.GetGeoTransform())
+                    gdal.RasterizeLayer(n_ds, [1], numbered, burn_values=[1], options=["MERGE_ALG=ADD"])
+                    n_polygons = n_ds.ReadAsArray()
+
+                    # pixels on boundaries and in overlaps: (nr, row, col, change of the number of pixels)
+                    pairs = by_block.get((row // block, col // block), set())
+                    if n_polygons.max() > 1:
+                        for r, c in zip(*(i.tolist() for i in np.nonzero(n_polygons > 1))):
+                            x, y = x0 + (c + 0.5) * gt[1], y0 + (r + 0.5) * gt[5]
+                            pairs.update((i, r, c) for i in index.intersects(QgsRectangle(x, y, x, y)))
+                            pairs.add((int(nr[r, c]), r, c))
+                    corrections = []
+                    for i, r, c in pairs:
+                        change = int(geometries.contains(i, x0 + (c + 0.5) * gt[1], y0 + (r + 0.5) * gt[5])) - \
+                                 int(nr[r, c] == i)
+                        if change:
+                            corrections.append((i, r, c, change))
+
+                    inside = np.flatnonzero(nr)
+                    if inside.size == 0 and not corrections:
+                        continue
+                    nr_inside = nr.ravel()[inside]
+                    for name, ds in datasets.items():
+                        band = ds.GetRasterBand(1)
+                        nodata = band.GetNoDataValue()
+                        if name not in data:
+                            data[name] = band.ReadAsArray(col, row, cols, rows)
+                        values, numbers = data[name].ravel()[inside], nr_inside
+                        if nodata is not None:
+                            valid = values != nodata
+                            if not valid.all():
+                                values, numbers = values[valid], numbers[valid]
+                        sums[name] += np.bincount(numbers, weights=values, minlength=len(features) + 1)
+                        counts[name] += np.bincount(numbers, minlength=len(features) + 1)
+                        for i, r, c, change in corrections:
+                            if nodata is None or data[name][r, c] != nodata:
+                                sums[name][i] += change * float(data[name][r, c])
+                                counts[name][i] += change
+    prepared.clear()
+
+    means = {}
+    for name in rasters:
+        count = counts[name][1:]
+        means[name] = (sums[name][1:] / np.maximum(count, 1)).tolist()
+        # with less than 2 valid pixels, QGIS weights the pixels by the exact overlap: leave these to QGIS
+        few = np.flatnonzero(count < 2).tolist()
+        if few:
+            fields = QgsFields()
+            fields.append(QgsField("n", QMetaType.Int))
+            subset = QgsMemoryProviderUtils.createMemoryLayer("few_pixels", fields, layer.wkbType(), layer.crs())
+            subset_features = []
+            for n in few:
+                feature = QgsFeature(fields)
+                feature.setAttributes([n])
+                feature.setGeometry(features[n][2])
+                subset_features.append(feature)
+            subset.dataProvider().addFeatures(subset_features)
+            raster = QgsRasterLayer(paths[name], name)
+            if not raster.isValid():
+                raise QgsProcessingException(f"{paths[name]} could not be opened")
+            QgsZonalStatistics(subset, raster, "z_", 1, QgsZonalStatistics.Mean).calculateStatistics(None)
+            for f in subset.getFeatures():
+                means[name][f["n"]] = None if f["z_mean"] in (None, NULL) else float(f["z_mean"])
+    return means

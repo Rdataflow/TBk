@@ -37,7 +37,8 @@ from qgis.core import QgsProcessingUtils
 import processing
 
 from tbk_qgis.tbk.general.tbk_utilities import *
-from tbk_qgis.tbk.tools.F_additional_modules.local_density_raster import density_class_raster, polygonize_density_classes
+from tbk_qgis.tbk.tools.F_additional_modules.local_density_raster import (density_class_raster, polygonize_density_classes,
+                                                                          zonal_means)
 from tbk_qgis.tbk.tools.F_additional_modules.tbk_qgis_processing_algorithm_toolsF import TBkProcessingAlgorithmToolF
 
 
@@ -702,36 +703,39 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         algoOutput = processing.run("native:fieldcalculator", param, context=context, feedback=feedback, is_child_algorithm=True)
         den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
 
-        # resample Mishungsgrad / Nadelholzanteil raster to resolution 1m x 1m within extent of Deckungsgrad (= dg = DG)
-        # 'RESAMPLING': 0 --> Nearest Neighbour
-        if mg_use:
-            log(f"[{elapsed()}] resample MG raster to DG resolution ...")
-            param = {'INPUT': mg_input, 'SOURCE_CRS': None, 'TARGET_CRS': None, 'RESAMPLING': 0, 'NODATA': None,
-                     'TARGET_RESOLUTION': 1, 'OPTIONS': self._GDAL_CREATE_OPTIONS_DEFAULT, 'DATA_TYPE': 0,
-                     'TARGET_EXTENT': dg.extent(), 'TARGET_EXTENT_CRS': None, 'MULTITHREADING': False, 'EXTRA': '',
-                     'OUTPUT': 'TEMPORARY_OUTPUT'}
-            algoOutput = processing.run("gdal:warpreproject", param, context=context, feedback=feedback, is_child_algorithm=True)
-            mg = algoOutput["OUTPUT"]
-
         # zonal statistics
         if calc_all_dg:
             rasters_4_stats = {'DG': dg, 'DG_ks': dg_ks, 'DG_us': dg_us, 'DG_ms': dg_ms, 'DG_os': dg_os, 'DG_ueb': dg_ueb}
         else:
             rasters_4_stats = {'DG': dg}
         if mg_use:
-            rasters_4_stats['NH'] = mg
+            rasters_4_stats['NH'] = None  # see below
 
-        for raster in rasters_4_stats:
-            log(f"[{elapsed()}] zonal statistics: {raster} ...")
-            # actual zonal stats: 'STATISTICS': [2] --> mean
-            param = {'INPUT': den_polys, 'INPUT_RASTER': rasters_4_stats[raster], 'RASTER_BAND': 1,
-                     'COLUMN_PREFIX': raster + '_', 'STATISTICS': [2], 'OUTPUT': 'TEMPORARY_OUTPUT'}
-            algoOutput = processing.run("native:zonalstatisticsfb", param, context=context, feedback=feedback, is_child_algorithm=True)
-            den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
-            # get rid attribute suffix _mean
-            param = {'INPUT': den_polys, 'FIELD': raster + '_mean', 'NEW_NAME': raster, 'OUTPUT': 'TEMPORARY_OUTPUT'}
-            algoOutput = processing.run("native:renametablefield", param, context=context, feedback=feedback, is_child_algorithm=True)
-            den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
+        log(f"[{elapsed()}] zonal statistics: {', '.join(rasters_4_stats)} ...")
+        raster_paths = {name: layer.source() for name, layer in rasters_4_stats.items() if name != 'NH'}
+        if mg_use:
+            # coniferous raster in 1 m resolution on the extent of the DG (nearest neighbour), computed when read
+            ext = dg.extent()
+            raster_paths['NH'] = f"/vsimem/local_density_nh_{os.getpid()}_{id(self)}.vrt"
+            vrt = gdal.Warp(raster_paths['NH'], mg_input, format='VRT', xRes=1, yRes=1, resampleAlg='near',
+                            outputBounds=(ext.xMinimum(), ext.yMinimum(), ext.xMaximum(), ext.yMaximum()))
+            if vrt is None:
+                raise QgsProcessingException(f"Resampling {mg_input} failed")
+            vrt = None
+        try:
+            means = zonal_means(den_polys, 'class', raster_paths, feedback)
+        finally:
+            if mg_use:
+                gdal.Unlink(raster_paths['NH'])
+        if means is None:  # canceled
+            return {}
+        provider = den_polys.dataProvider()
+        first_new = len(den_polys.fields())
+        provider.addAttributes([QgsField(name, QMetaType.Double) for name in means])
+        den_polys.updateFields()
+        provider.changeAttributeValues({
+            f.id(): {first_new + k: values[n] for k, values in enumerate(means.values())}
+            for n, f in enumerate(den_polys.getFeatures())})
         # f_save_as_gpkg(den_polys, "den_polys_zonal_stats")
 
         log(f"[{elapsed()}] group stands and density polygons for metrics calculation ...")

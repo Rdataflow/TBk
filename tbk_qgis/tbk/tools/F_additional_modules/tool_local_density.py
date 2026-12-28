@@ -84,6 +84,8 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
     BUFFER_SMOOTHING = "buffer_smoothing"
     # buffer distance of buffer smoothing (m)
     BUFFER_SMOOTHING_DIST = "buffer_smoothing_dist"
+    # faster buffer smoothing, results differ slightly (boolean)
+    FAST_BUFFER_SMOOTHING = "fast_buffer_smoothing"
     # save unclipped local densities as layer / .gpkg  (boolean)
     SAVE_UNCLIPPED = "save_unclipped"
     # grid cell size for grouping stands (km)
@@ -227,6 +229,17 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         parameter.setMetadata({'widget_wrapper': {'decimals': 2}})
         self.addAdvancedParameter(parameter)
 
+        # faster buffer smoothing, results differ slightly (boolean)
+        parameter = QgsProcessingParameterBoolean(
+            self.FAST_BUFFER_SMOOTHING,
+            self.tr(
+                "Fast buffer smoothing: leave out raster steps hidden from the minus buffer."
+                "\nAbout twice as fast and as accurate, but the results differ slightly (about 0.3% of the area)."
+            ),
+            defaultValue=False
+        )
+        self.addAdvancedParameter(parameter)
+
         # save unclipped local densities as layer / .gpkg  (boolean)
         parameter = QgsProcessingParameterBoolean(
             self.SAVE_UNCLIPPED,
@@ -368,6 +381,9 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
 
         # buffer distance of buffer smoothing (m)
         buffer_smoothing_dist = self.parameterAsDouble(parameters, self.BUFFER_SMOOTHING_DIST, context)
+
+        # faster buffer smoothing, results differ slightly (boolean)
+        fast_buffer_smoothing = self.parameterAsBool(parameters, self.FAST_BUFFER_SMOOTHING, context)
 
         # save unclipped local densities as layer / .gpkg  (boolean)
         save_unclipped = self.parameterAsBool(parameters, self.SAVE_UNCLIPPED, context)
@@ -526,7 +542,8 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         if buffer_smoothing and buffer_smoothing_dist != 0:
             log(f"[{elapsed()}] buffer smoothing: shrink (minus buffer {round(buffer_smoothing_dist, 2)}m) and re-expand "
                 f"(plus buffer {round(buffer_smoothing_dist + 1.5, 2)}m) ...")
-            den_polys = transform_geometries(den_polys, lambda geom: smooth_by_buffering(geom, buffer_smoothing_dist),
+            den_polys = transform_geometries(den_polys, lambda geom: smooth_by_buffering(geom, buffer_smoothing_dist,
+                                                                                         fast_buffer_smoothing),
                                              feedback)
 
         log(f"[{elapsed()}] fix geometries of local densities and selected stands ...")
@@ -949,6 +966,8 @@ To a copy of the TBk stand map attributes with metrics about each local density 
 <p>Check box: if checked (default) "buffer smoothing" applied to polygons of local densities.</p>
 <h3>Buffer distance of buffer smoothing</h3>
 <p>float / [m], default 7m</p>
+<h3>Fast buffer smoothing</h3>
+<p>Check box: if unchecked (default) all corners of the pixel outlines are buffered. If checked, corners hidden from the minus buffer are left out. This is about twice as fast and as accurate, but the results differ slightly (about 0.3% of the area).</p>
 <h3>Save unclipped local densities as layer / .gpkg.</h3>
 <p>Check box: if checked unclipped geometries of local density classes are saved as layer / .gpkg having suffix <i>_unclipped</i>.</p>
 <h3>Grid cell size for grouping stands by their x_min & y_min overlapping</h3>

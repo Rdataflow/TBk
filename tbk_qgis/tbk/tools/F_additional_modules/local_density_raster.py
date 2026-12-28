@@ -11,9 +11,9 @@ import numpy as np
 from osgeo import gdal, ogr
 from PyQt5.QtCore import QMetaType
 from qgis.analysis import QgsZonalStatistics
-from qgis.core import (NULL, Qgis, QgsFeature, QgsFeatureRequest, QgsField, QgsFields, QgsGeometry,
-                       QgsMemoryProviderUtils, QgsProcessingException, QgsRasterLayer, QgsRectangle,
-                       QgsSpatialIndex, QgsWkbTypes)
+from qgis.core import (NULL, Qgis, QgsFeature, QgsFeatureRequest, QgsField, QgsFields, QgsGeometry, QgsLineString,
+                       QgsMemoryProviderUtils, QgsMultiPolygon, QgsPolygon, QgsProcessingException, QgsRasterLayer,
+                       QgsRectangle, QgsSpatialIndex, QgsWkbTypes)
 
 from tbk_qgis.tbk.general.polygon_pixels import PointInPolygon, pixel_centers_on_boundaries
 
@@ -182,10 +182,44 @@ def make_valid(geom):
     return valid
 
 
-def smooth_by_buffering(geom, distance):
+def drop_hidden_corners(geom, distance, segments):
+    """
+    Polygon without the raster steps that hardly affect a minus buffer by distance: corners pointing out of the
+    polygon between two corners pointing into it. The minus buffer is determined by the latter; if they are at most
+    max_chord apart, its boundary moves by no more than the arcs of the buffer (segments per quarter circle) deviate
+    from a circle anyway.
+    """
+    max_chord = 2 * distance * math.sin(math.pi / 4 / segments)
+
+    def thin(ring, is_shell):
+        p = np.frombuffer(bytes(ring.asWkb()), dtype='<f8', offset=9).reshape(-1, 2)[:-1]
+        if len(p) >= 8:
+            before, after = np.roll(p, 1, 0), np.roll(p, -1, 0)
+            d, e, q = p - before, after - p, p - p[0]
+            area = np.sum(q[:, 0] * np.roll(q[:, 1], -1) - np.roll(q[:, 0], -1) * q[:, 1])
+            outward = (d[:, 0] * e[:, 1] - d[:, 1] * e[:, 0]) * np.sign(area) * (1 if is_shell else -1) > 0
+            p = p[~(outward & ~np.roll(outward, 1) & ~np.roll(outward, -1)
+                    & (np.hypot(*(after - before).T) <= max_chord))]
+        p = np.vstack([p, p[:1]])
+        return QgsLineString(p[:, 0].tolist(), p[:, 1].tolist())
+
+    result = QgsMultiPolygon()
+    for part in geom.constParts():
+        polygon = QgsPolygon()
+        polygon.setExteriorRing(thin(part.exteriorRing(), True))
+        for i in range(part.numInteriorRings()):
+            polygon.addInteriorRing(thin(part.interiorRing(i), False))
+        result.addGeometry(polygon)
+    return QgsGeometry(result)
+
+
+def smooth_by_buffering(geom, distance, fast=False):
     """
     Minus buffer by distance, then plus buffer by distance + 1.5 m: removes thin parts.
+    fast: leave out hidden corners before the minus buffer, the results differ slightly
     """
+    if fast:
+        geom = drop_hidden_corners(geom, distance, 5)
     shrunk = geom.buffer(-distance, 5)
     if shrunk.isNull() or shrunk.isEmpty():
         return None

@@ -77,7 +77,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         'vhm_min_height', 'vhm_max_height',
         'simplification_tolerance', 'smoothing', 'min_area_m2',
         'similar_neighbours_min_area', 'similar_neighbours_hdom_diff_rel',
-        'calc_mixture_for_main_layer', 'calc_hdom_diff',
+        'calc_mixture_for_main_layer', 'calc_hdom_diff', 'fast_buffer_smoothing',
         'gdal_create_options', 'del_tmp',
     ]
 
@@ -123,6 +123,12 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         parameter = QgsProcessingParameterBoolean('calc_local_density', "Calculate local densities (can take a while)",
                                                   defaultValue=True)
         self.addParameter(parameter)
+
+        parameter = QgsProcessingParameterBoolean('fast_buffer_smoothing',
+                                                  "Local densities: fast buffer smoothing (about twice as fast, "
+                                                  "results differ slightly)",
+                                                  defaultValue=False)
+        self._add_advanced_parameter(parameter)
 
         parameter = QgsProcessingParameterBoolean('calc_hdom_diff',
                                                   "Calculate hdom/VHM difference raster (diff_hdom_vhm) and "
@@ -738,12 +744,14 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         if feedback.isCanceled():
             return {}
 
+        ld_parameters = dict(LOCAL_DENSITY_PARAMETERS,
+                             fast_buffer_smoothing=bool(parameters.get('fast_buffer_smoothing', False)))
         if parameters['calc_local_density'] and not has_regions:
             # whole map at once (without .done marker check: last step of the run)
             wf_log("-> local density")
             ld_start = time.time()
             processing.run("TBk:TBk postprocess local density", dict(
-                LOCAL_DENSITY_PARAMETERS, path_tbk_input=result_dir, mg_use=bool(params.coniferous_raster),
+                ld_parameters, path_tbk_input=result_dir, mg_use=bool(params.coniferous_raster),
                 mg_input=params.coniferous_raster, embed_styles=True),
                 context=context, feedback=feedback, is_child_algorithm=True)
             if feedback.isCanceled():
@@ -763,7 +771,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
                     'region_name': job['region_name'], 'region_root_dir': job['region_root_dir'],
                     'region_area_m2': job['region_area_m2'], 'overwrite': overwrite,
                     'final_stand_map': parameters['final_stand_map'], 'dg_dir': dg_dir,
-                    'mg_src': params.coniferous_raster, 'ld_parameters': LOCAL_DENSITY_PARAMETERS,
+                    'mg_src': params.coniferous_raster, 'ld_parameters': ld_parameters,
                 } for job in region_jobs]
                 if n_workers > 1 and len(ld_jobs) > 1:
                     failed = _run_regions_parallel(ld_jobs, {}, n_workers, feedback, wf_log,

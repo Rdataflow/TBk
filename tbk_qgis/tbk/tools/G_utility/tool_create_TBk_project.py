@@ -172,6 +172,16 @@ class TBkCreateProject(TBkProcessingAlgorithmToolG):
         feedback.pushInfo(f"to: {project_copy_path}")
         shutil.copyfile(template_path, project_copy_path)
 
+        # --- Embed the TBk stand map styles (resources/styles, hdom as default, with the TBk labels) into
+        # TBk_Bestandeskarte.gpkg, so the map also shows them when loaded without the project.
+        # Before the project is loaded: writing the styles switches the GeoPackage to WAL mode, and the project's
+        # read-only (lock-free) connections to it could not read it any more ("sqlite3_get_table(...) failed: unable
+        # to open database file" when they are closed), which also left the file in WAL mode.
+        stand_map = result_dir / "TBk_Bestandeskarte.gpkg"
+        if stand_map.exists():
+            timer.step("Embed styles in TBk_Bestandeskarte.gpkg")
+            embed_tbk_styles(str(stand_map), TBK_STAND_MAP_STYLES, feedback=feedback)
+
         # --- Load project (independent!)
         timer.step("Start loading project")
         project = QgsProject()
@@ -268,13 +278,6 @@ class TBkCreateProject(TBkProcessingAlgorithmToolG):
                 lyr.setMetadata(gpkg_metadata[lyr.source()])
                 n_metadata_layers += 1
         feedback.pushInfo(f"> Layer metadata copied to {n_metadata_layers} layer(s)")
-
-        # --- Embed the TBk stand map styles (resources/styles, hdom as default, with the TBk labels) into
-        # TBk_Bestandeskarte.gpkg, so the map also shows them when loaded without the project
-        stand_map = result_dir / "TBk_Bestandeskarte.gpkg"
-        if stand_map.exists():
-            timer.step("Embed styles in TBk_Bestandeskarte.gpkg")
-            embed_tbk_styles(str(stand_map), TBK_STAND_MAP_STYLES, feedback=feedback)
 
         # --- Layout extent
         timer.step("Update layout extents")

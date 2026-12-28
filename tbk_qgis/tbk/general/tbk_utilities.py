@@ -634,6 +634,7 @@ def embed_tbk_styles(gpkg_path, styles, feedback=None):
     file next to it (a copy of the .gpkg alone made meanwhile misses them).
     """
     import sqlite3
+    from qgis.PyQt.QtXml import QDomDocument
     try:
         connection = sqlite3.connect(gpkg_path)
         try:
@@ -657,10 +658,18 @@ def embed_tbk_styles(gpkg_path, styles, feedback=None):
             message, ok = layer.loadNamedStyle(qml_path)
             if not ok:
                 raise RuntimeError(f'{style_name}: {message}')
-            if hasattr(layer, 'saveStyleToDatabaseV2'):  # QGIS >= 3.40, saveStyleToDatabase is deprecated
-                layer.saveStyleToDatabaseV2(style_name, description, use_as_default, '')
-            else:
-                layer.saveStyleToDatabase(style_name, description, use_as_default, '')
+            # Close the layer before writing, i.e. not layer.saveStyleToDatabase(): saving switches the file to WAL
+            # mode, which the layer's own lock-free connection cannot read any more ("sqlite3_get_table(...) failed:
+            # unable to open database file" when it is closed)
+            qml, sld = QDomDocument(), QDomDocument()
+            layer.exportNamedStyle(qml)
+            layer.exportSldStyle(sld, '')
+            layer = None
+            ok = QgsProviderRegistry.instance().saveStyle(
+                'ogr', f'{gpkg_path}|layername={layer_name}', qml.toString(), sld.toString(),
+                style_name, description, '', use_as_default, '')
+            if not ok:
+                raise RuntimeError(f'{style_name}: saving the style failed')
             n_styles += 1
         if feedback:
             feedback.pushInfo(f'Embedded {n_styles} TBk style(s) in {gpkg_path}')

@@ -548,6 +548,10 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         # already carry DG/NH (computed per region), so they are merged as stands_dg_nh.gpkg
         merged = os.path.join(bk_process_dir, 'stands_dg_nh.gpkg')
 
+        # the region layers loaded for each merge are released after it: they would stay in the context with
+        # their files open until the end (two files per region and merge, too many with many regions)
+        layers_before_merges = set(context.temporaryLayerStore().mapLayers())
+
         # if True or not os.path.exists(merged): # force overwrite
         # (without regions, _process_region already wrote it there)
         if has_regions and (overwrite or not _step_output_done(merged)):
@@ -559,6 +563,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
                 'OUTPUT': merged
             }, context=context, feedback=feedback, is_child_algorithm=True)
             _mark_step_output_done(merged, feedback)
+            release_unused_layers(context, layers_before_merges)
 
         else:
             print(f"Skipped Region merge, file already exists (overwrite = False)")
@@ -601,6 +606,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
                         'OUTPUT': merged  # Output path for the merged vector file
                     }, context=context, feedback=feedback, is_child_algorithm=True)
                     _mark_step_output_done(merged, feedback)
+                    release_unused_layers(context, layers_before_merges)
 
             # Handle raster data
             for list_name, region_list_item in raster_to_merge.items():
@@ -623,6 +629,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
                         'OPTIONS': parameters['gdal_create_options']
                     }, context=context, feedback=feedback, is_child_algorithm=True)
                     _mark_step_output_done(merged_raster, feedback)
+                    release_unused_layers(context, layers_before_merges)
 
         # --- Mosaic the per-region DG layers (each masked to its own perimeter) into
         # result_dir/dg_layers, where the following tools and TBkCreateProject expect them

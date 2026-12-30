@@ -369,7 +369,9 @@ def eliminate_selected_polygons(layer, feedback=None):
 
     geometries, index = {}, QgsSpatialIndex()
     for f in result.getFeatures(QgsFeatureRequest().setNoAttributes()):
-        if f.hasGeometry():
+        # empty polygons (e.g. from a union, where a stand only touches a gap) have no extent and are nobody's
+        # neighbour; several of them crash the spatial index
+        if f.hasGeometry() and not f.geometry().isEmpty():
             geometries[f.id()] = f.geometry()
             index.addFeature(f.id(), geometries[f.id()].boundingBox())
     changed = set()

@@ -218,13 +218,16 @@ def polygonize_density_classes(class_raster, den_classes, min_area, crs, feedbac
 def transform_geometries(layer, function, feedback=None):
     """
     Memory layer (multi polygons) with function applied to each geometry of layer, features without a resulting
-    geometry are left out. Uses several threads: QGIS releases the Python interpreter during GEOS operations.
+    geometry are left out. Uses several threads: QGIS releases the Python interpreter during GEOS operations. Worker
+    processes get their number of threads in TBK_THREADS, so that all workers together do not run more threads than
+    the processor has.
     """
+    threads = int(os.environ.get('TBK_THREADS') or min(4, os.cpu_count() or 1))
     result = QgsMemoryProviderUtils.createMemoryLayer("transformed", layer.fields(),
                                                       QgsWkbTypes.multiType(layer.wkbType()), layer.crs())
     features = [f for f in layer.getFeatures() if f.hasGeometry()]
     out_features = []
-    with ThreadPoolExecutor(max(1, min(4, os.cpu_count() or 1))) as executor:
+    with ThreadPoolExecutor(max(1, threads)) as executor:
         for start in range(0, len(features), 500):
             if feedback is not None and feedback.isCanceled():
                 break

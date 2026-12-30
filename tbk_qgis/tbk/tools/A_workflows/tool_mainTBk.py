@@ -1728,6 +1728,21 @@ WORKER_STALL_TIMEOUT_S = 3 * 3600
 WORKER_MAX_ATTEMPTS = 2
 
 
+def _threads_per_worker(job, pending, running, n_workers, memory_budget):
+    """
+    Threads for a new worker (job): the processors divided by the number of workers that will run at the same time, i. e.
+    the running ones, the new one and the pending ones for which there is a free place and memory. 1 to 4 threads.
+    """
+    n = len(running) + 1
+    reserved = sum(r[1].get('memory_mb') or 0 for r in running.values()) + (job.get('memory_mb') or 0)
+    for other in pending:
+        reserved += other.get('memory_mb') or 0
+        if n >= n_workers or (memory_budget is not None and reserved > memory_budget):
+            break
+        n += 1
+    return max(1, min(4, (os.cpu_count() or 1) // n))
+
+
 def _worker_activity(log_path, heartbeat):
     """(log size, heartbeat mtime): changes while the worker writes log lines or reports progress."""
     try:
@@ -1768,6 +1783,7 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
     env = os.environ.copy()
     env['PYTHONUNBUFFERED'] = '1'
     env.setdefault('GDAL_CACHEMAX', str(WORKER_GDAL_CACHE_MB))
+    set_threads = 'TBK_THREADS' not in env
     popen_kwargs = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' \
         else {'start_new_session': True}
 
@@ -1833,6 +1849,8 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
                 temp_dir = os.path.join(temp_root, str(job['index']))
                 os.makedirs(temp_dir, exist_ok=True)
                 env.update(TMPDIR=temp_dir, TEMP=temp_dir, TMP=temp_dir)
+                if set_threads:
+                    env['TBK_THREADS'] = str(_threads_per_worker(job, pending, running, n_workers, memory_budget))
                 proc = subprocess.Popen([python, worker_script, job_file], stdout=log_file,
                                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
                                         cwd=job['region_root_dir'], **popen_kwargs)

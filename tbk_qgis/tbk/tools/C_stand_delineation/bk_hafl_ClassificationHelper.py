@@ -352,6 +352,44 @@ class ClassificationHelper:
         data_copy[rows, cols] = result
         return data_copy
 
+    @staticmethod
+    def focal_majority_inplace(data, block_size, criteria, remove, block_rows=256):
+        """
+        Same result as focal_majority(), but overwrites data (signed integers) and works on blocks of rows: no
+        copies of the raster and no index arrays of all its cells.
+        """
+        half, outside = block_size // 2, -1
+        rows_n, cols_n = data.shape
+        width = cols_n + 2 * half
+        offsets = (numpy.arange(-half, half + 1)[:, None] * width + numpy.arange(-half, half + 1)[None, :]).ravel()
+        above = numpy.full((half, cols_n), outside, dtype=data.dtype)  # original rows above the block
+        for first in range(0, rows_n, block_rows):
+            last = min(first + block_rows, rows_n)
+            below = data[last:last + half]
+            block = numpy.vstack([above, data[first:last], below,
+                                  numpy.full((half - len(below), cols_n), outside, dtype=data.dtype)])
+            above = block[last - first:last - first + half].copy()
+            padded = numpy.pad(block, ((0, 0), (half, half)), constant_values=outside).ravel()
+            target = data[first:last]
+            cells = numpy.flatnonzero(target == criteria if criteria is not None else target != 0)
+            result = numpy.empty(len(cells), dtype=data.dtype)
+            for start in range(0, len(cells), 200000):
+                part = cells[start:start + 200000]
+                rows, cols = numpy.divmod(part, cols_n)
+                window = padded[((rows + half) * width + cols + half)[:, None] + offsets]
+                counts = numpy.zeros(window.shape, dtype=numpy.int8 if len(offsets) < 128 else numpy.int16)
+                for k in range(len(offsets)):
+                    counts += window == window[:, k:k + 1]
+                counts[window == outside] = 0
+                if remove is not None:
+                    counts[window == remove] = 0
+                most_common = window[numpy.arange(len(window)), counts.argmax(axis=1)]
+                if criteria is None:  # keep the origin value (minimum of 3 neighbours needed) regardless
+                    centre = len(offsets) // 2
+                    most_common = numpy.where(counts[:, centre] > 3, window[:, centre], most_common)
+                result[start:start + 200000] = most_common
+            target.ravel()[cells] = result  # rows of a C contiguous array: a view
+
     ################################################
     # get_block
     #

@@ -83,6 +83,7 @@ def clip_polygons(input_path, overlay_path, feedback=None):
         index.addFeature(i, part.boundingBox())
     engine = QgsGeometry.createGeometryEngine(overlay.constGet())
     engine.prepareGeometry()
+    clip_engines = {}  # one conversion of the perimeter parts to GEOS for all polygons at the edge, not one for each
 
     features = []
     for n, f in enumerate(layer.getFeatures(QgsFeatureRequest().setFilterRect(overlay.boundingBox()))):
@@ -93,8 +94,13 @@ def clip_polygons(input_path, overlay_path, feedback=None):
             continue
         if not engine.contains(geom.constGet()):
             near = sorted(index.intersects(geom.boundingBox()))
-            clip = parts[near[0]] if len(near) == 1 else QgsGeometry.collectGeometry([parts[i] for i in near])
-            clipped = clip.intersection(geom)
+            if len(near) == 1:
+                if near[0] not in clip_engines:
+                    clip_engines[near[0]] = QgsGeometry.createGeometryEngine(parts[near[0]].constGet())
+                clipped = clip_engines[near[0]].intersection(geom.constGet())
+                clipped = QgsGeometry() if clipped is None else QgsGeometry(clipped)
+            else:
+                clipped = QgsGeometry.collectGeometry([parts[i] for i in near]).intersection(geom)
             if QgsWkbTypes.flatType(clipped.wkbType()) in (QgsWkbTypes.Unknown, QgsWkbTypes.GeometryCollection):
                 clipped = geom.combine(clipped).difference(geom.symDifference(clipped))
             geom = clipped

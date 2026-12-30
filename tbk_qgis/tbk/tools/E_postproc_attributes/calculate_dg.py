@@ -45,7 +45,7 @@ from qgis.PyQt.QtCore import QMetaType
 from qgis.analysis import QgsZonalStatistics
 from qgis.core import QgsFeatureRequest, QgsField, QgsRasterLayer, QgsRectangle, QgsVectorLayer, NULL
 
-from tbk_qgis.tbk.general.polygon_pixels import PointInPolygon, pixel_centers_on_boundaries
+from tbk_qgis.tbk.general.polygon_pixels import NumberedPolygons, PointInPolygon, pixel_centers_on_boundaries
 from tbk_qgis.tbk.general.tbk_utilities import *
 
 # Substep narration only (file/console at DEBUG); joins the "Calculate crown coverage" logger
@@ -246,6 +246,7 @@ def _classify_dg_layers(stands_dg, stand_fids, limits, vhm, dg_files, gdal_creat
     # Pixel centers exactly on a stand boundary: gdal_rasterize assigns them to one of the stands, the QGIS zonal
     # statistics to none. The smoothed boundaries hit many pixel centers, so these pixels are tested individually.
     edge_nr, edge_row, edge_col = pixel_centers_on_boundaries(numbered, gt, xsize, ysize)
+    polygons = NumberedPolygons(numbered)
     order = np.argsort(edge_row, kind='stable')
     edge_nr, edge_row, edge_col = edge_nr[order], edge_row[order], edge_col[order]
     geometries = PointInPolygon(QgsVectorLayer(stands_dg, "stands", "ogr"), stand_fids)
@@ -265,19 +266,11 @@ def _classify_dg_layers(stands_dg, stand_fids, limits, vhm, dg_files, gdal_creat
             return None
         rows = min(block_rows, ysize - row)
         a = band.ReadAsArray(0, row, xsize, rows)
-        nr_ds = gdal.GetDriverByName('MEM').Create('', xsize, rows, 1, gdal.GDT_Int32)
+        # stand number and number of stands per pixel: small overlaps of the polygons count for all of them
         y0 = gt[3] + row * gt[5]
-        nr_ds.SetGeoTransform((gt[0], gt[1], gt[2], y0, gt[4], gt[5]))
-        nr_ds.SetProjection(ds.GetProjection())
-        numbered.SetSpatialFilterRect(gt[0], y0 + (rows + 1) * gt[5], gt[0] + xsize * gt[1], y0 - gt[5])
-        gdal.RasterizeLayer(nr_ds, [1], numbered, options=["ATTRIBUTE=nr"])
-        nr = nr_ds.ReadAsArray()
-        # number of stands per pixel: small overlaps of the polygons count for all of them
-        n_ds = gdal.GetDriverByName('MEM').Create('', xsize, rows, 1, gdal.GDT_Byte)
-        n_ds.SetGeoTransform(nr_ds.GetGeoTransform())
-        n_ds.SetProjection(ds.GetProjection())
-        gdal.RasterizeLayer(n_ds, [1], numbered, burn_values=[1], options=["MERGE_ALG=ADD"])
-        overlap_row, overlap_col = np.nonzero(n_ds.ReadAsArray() > 1)
+        nr, n_polygons = polygons.rasterize((gt[0], gt[1], gt[2], y0, gt[4], gt[5]), xsize, rows) or \
+            (np.zeros(a.shape, dtype=np.int32), np.zeros(a.shape, dtype=np.uint8))
+        overlap_row, overlap_col = np.nonzero(n_polygons > 1)
 
         lim_ms, lim_os, lim_ueb = ms_min[nr], os_min[nr], ueb_min[nr]
         above_os = a > lim_os

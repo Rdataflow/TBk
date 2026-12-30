@@ -14,9 +14,9 @@ from qgis.PyQt.QtCore import QMetaType
 from qgis.analysis import QgsZonalStatistics
 from qgis.core import (NULL, Qgis, QgsFeature, QgsFeatureRequest, QgsField, QgsFields, QgsGeometry, QgsLineString,
                        QgsMemoryProviderUtils, QgsMultiPolygon, QgsPolygon, QgsProcessingException, QgsRasterLayer,
-                       QgsRectangle, QgsSpatialIndex, QgsWkbTypes)
+                       QgsRectangle, QgsWkbTypes)
 
-from tbk_qgis.tbk.general.polygon_pixels import PointInPolygon, pixel_centers_on_boundaries
+from tbk_qgis.tbk.general.polygon_pixels import NumberedPolygons, PointInPolygon, pixel_centers_on_boundaries
 
 
 
@@ -263,14 +263,12 @@ def zonal_means(layer, group_field, rasters, feedback=None, block=1024):
         mem = mem_driver.CreateDataSource('')
         numbered = mem.CreateLayer('polygons', None, ogr.wkbUnknown)
         numbered.CreateField(ogr.FieldDefn('nr', ogr.OFTInteger))
-        index = QgsSpatialIndex()
         for nr, geom in members:
             out = ogr.Feature(numbered.GetLayerDefn())
             out.SetGeometry(ogr.CreateGeometryFromWkb(geom.asWkb().data()))
             out.SetField('nr', nr)
             numbered.CreateFeature(out)
-            index.addFeature(nr, geom.boundingBox())
-        prepared.append((mem, numbered, index))
+        prepared.append((mem, numbered, NumberedPolygons(numbered)))
 
     for (gt, xsize, ysize), datasets in grids.items():
         edges = []
@@ -285,20 +283,13 @@ def zonal_means(layer, group_field, rasters, feedback=None, block=1024):
                     return None
                 rows, cols = min(block, ysize - row), min(block, xsize - col)
                 x0, y0 = gt[0] + col * gt[1], gt[3] + row * gt[5]
-                box = QgsRectangle(x0, y0 + rows * gt[5], x0 + cols * gt[1], y0)
                 data = {}
-                for (_, numbered, index), by_block in zip(prepared, edges):
-                    if not index.intersects(box):
+                for (_, _, polygons), by_block in zip(prepared, edges):
+                    index = polygons.index
+                    rasterized = polygons.rasterize((x0, gt[1], 0, y0, 0, gt[5]), cols, rows)
+                    if rasterized is None:
                         continue
-                    numbered.SetSpatialFilterRect(box.xMinimum(), box.yMinimum(), box.xMaximum(), box.yMaximum())
-                    nr_ds = gdal.GetDriverByName('MEM').Create('', cols, rows, 1, gdal.GDT_Int32)
-                    nr_ds.SetGeoTransform((x0, gt[1], 0, y0, 0, gt[5]))
-                    gdal.RasterizeLayer(nr_ds, [1], numbered, options=["ATTRIBUTE=nr"])
-                    nr = nr_ds.ReadAsArray()
-                    n_ds = gdal.GetDriverByName('MEM').Create('', cols, rows, 1, gdal.GDT_Byte)
-                    n_ds.SetGeoTransform(nr_ds.GetGeoTransform())
-                    gdal.RasterizeLayer(n_ds, [1], numbered, burn_values=[1], options=["MERGE_ALG=ADD"])
-                    n_polygons = n_ds.ReadAsArray()
+                    nr, n_polygons = rasterized
 
                     # pixels on boundaries and in overlaps: (nr, row, col, change of the number of pixels)
                     pairs = by_block.get((row // block, col // block), set())
@@ -328,8 +319,11 @@ def zonal_means(layer, group_field, rasters, feedback=None, block=1024):
                             valid = values != nodata
                             if not valid.all():
                                 values, numbers = values[valid], numbers[valid]
-                        sums[name] += np.bincount(numbers, weights=values, minlength=len(features) + 1)
-                        counts[name] += np.bincount(numbers, minlength=len(features) + 1)
+                        if numbers.size:  # only the range of numbers in this block, not all polygons
+                            first = int(numbers.min())
+                            n = np.bincount(numbers - first)
+                            sums[name][first:first + len(n)] += np.bincount(numbers - first, weights=values)
+                            counts[name][first:first + len(n)] += n
                         for i, r, c, change in corrections:
                             if nodata is None or data[name][r, c] != nodata:
                                 sums[name][i] += change * float(data[name][r, c])

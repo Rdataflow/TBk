@@ -4,6 +4,7 @@
 # find and test such pixels, so that fast counting on rasterized polygons gives the same result as QGIS.
 # *************************************************************************** #
 import numpy as np
+from osgeo import gdal, ogr
 from qgis.core import QgsFeatureRequest, QgsGeometry, QgsPoint, QgsRectangle, QgsSpatialIndex
 
 
@@ -56,6 +57,47 @@ def pixel_centers_on_boundaries(layer, gt, xsize, ysize, tolerance=1e-6):
     nr, row, col = (np.concatenate(x) for x in zip(*found))
     in_raster = (row >= 0) & (row < ysize) & (col >= 0) & (col < xsize)
     return nr[in_raster], row[in_raster], col[in_raster]
+
+
+class NumberedPolygons:
+    """
+    Polygons with their numbers, to rasterize them block by block. An OGR layer in memory has no spatial index: a spatial
+    filter goes through all vertices of all polygons again for every block.
+    """
+    def __init__(self, layer, field=0):
+        """layer: OGR layer with the number in the given field"""
+        self.features, self.index = {}, QgsSpatialIndex()
+        self.definition = layer.GetLayerDefn()
+        layer.SetSpatialFilter(None)
+        for f in layer:
+            x0, x1, y0, y1 = f.GetGeometryRef().GetEnvelope()
+            self.features[f.GetField(field)] = f
+            self.index.addFeature(f.GetField(field), QgsRectangle(x0, y0, x1, y1))
+        self.driver = ogr.GetDriverByName('MEM') or ogr.GetDriverByName('Memory')  # name before GDAL 3.11
+
+    def rasterize(self, geotransform, cols, rows):
+        """
+        Arrays with the number of the polygon (0: none) and the number of polygons of each pixel, or None if there is no
+        polygon in the block.
+        """
+        x0, y0 = geotransform[0], geotransform[3]
+        numbers = sorted(self.index.intersects(QgsRectangle(x0, y0 + rows * geotransform[5],
+                                                            x0 + cols * geotransform[1], y0)))
+        if not numbers:
+            return None
+        ds = self.driver.CreateDataSource('')
+        layer = ds.CreateLayer('block', None, ogr.wkbUnknown)
+        layer.CreateField(self.definition.GetFieldDefn(0))
+        for number in numbers:
+            layer.CreateFeature(self.features[number])
+        result = []
+        for data_type, options in ((gdal.GDT_Int32, {'options': ["ATTRIBUTE=" + self.definition.GetFieldDefn(0).GetName()]}),
+                                   (gdal.GDT_Byte, {'burn_values': [1], 'options': ["MERGE_ALG=ADD"]})):
+            raster = gdal.GetDriverByName('MEM').Create('', cols, rows, 1, data_type)
+            raster.SetGeoTransform(geotransform)
+            gdal.RasterizeLayer(raster, [1], layer, **options)
+            result.append(raster.ReadAsArray())
+        return result
 
 
 class PointInPolygon:

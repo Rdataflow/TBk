@@ -76,18 +76,8 @@ def add_coniferous_proportion(working_root,
 
     stands_layer_copy = QgsVectorLayer(stands_dg_copy, "stands", "ogr")
 
-    with edit(stands_layer_copy):
-        # Add NH fields
-        provider = stands_layer_copy.dataProvider()
-        provider.addAttributes([QgsField("NH", QMetaType.Type.Int)])
-        stands_layer_copy.updateFields()
-
-        # Write NH attribute per stand
-        for i, f in enumerate(stands_layer_copy.getFeatures()):
-            if i % 2000 == 0 and feedback is not None and feedback.isCanceled():
-                break
-            f["NH"] = f["nh_mean"]
-            stands_layer_copy.updateFeature(f)
+    # NH attribute per stand
+    _write_attributes(stands_layer_copy, ["NH"], lambda f: [f["nh_mean"]])
 
     if feedback is not None and feedback.isCanceled():
         timer.finish()
@@ -138,27 +128,15 @@ def add_coniferous_proportion(working_root,
         # Calculate sum NH_OS pixels
         zonal_statistics(tmp_files["dg_layer_os_10m_mask"], stands_dg_copy, 'nhm_', [1], feedback=feedback)
 
-        with edit(stands_layer_copy):
-            # Add NH fields
-            provider = stands_layer_copy.dataProvider()
-            provider.addAttributes([QgsField("NH_OS", QMetaType.Type.Int),
-                                    QgsField("NH_OS_PIX", QMetaType.Type.Int)])
-            stands_layer_copy.updateFields()
+        # NH_OS attribute per stand, -1 if there are no NH_OS pixels
+        # todo: It looks like NH_OS_PIX field is not necessary.
+        stands_layer_copy.dataProvider().reloadData()
+        stands_layer_copy.updateFields()
 
-            # Write NH_OS attribute per stand
-            for i, f in enumerate(stands_layer_copy.getFeatures()):
-                if i % 2000 == 0 and feedback is not None and feedback.isCanceled():
-                    break
-                # todo: It looks like NH_OS_PIX field is not necessary. we could do:
-                #  if f["NH_OS_PIX"] > 0:
-                #  f["NH_OS"] = f["nh_os_mean"]...
-                f["NH_OS_PIX"] = f["nhm_sum"]
-                if f["NH_OS_PIX"] > 0:
-                    f["NH_OS"] = f["nh_os_mean"]
-                else:
-                    # set value to -1 if no NH_OS pixels
-                    f["NH_OS"] = -1
-                stands_layer_copy.updateFeature(f)
+        def nh_os(f):
+            pixels = f["nhm_sum"]
+            return [f["nh_os_mean"] if pixels > 0 else -1, pixels]
+        _write_attributes(stands_layer_copy, ["NH_OS", "NH_OS_PIX"], nh_os)
 
         # Delete tmp files and fields
         if del_tmp:
@@ -173,6 +151,21 @@ def add_coniferous_proportion(working_root,
 
     timer.finish()
     return stands_dg_copy
+
+
+def _write_attributes(layer, names, function):
+    """
+    Add the integer fields names with the values function(feature) of each feature, all in one call: updateFeature() in an
+    edit session copies all changes so far for each feature (quadratic run time).
+    """
+    provider = layer.dataProvider()
+    provider.addAttributes([QgsField(name, QMetaType.Type.Int) for name in names])
+    layer.updateFields()
+    index = [layer.fields().indexFromName(name) for name in names]
+    if not provider.changeAttributeValues({f.id(): dict(zip(index, function(f)))
+                                           for f in layer.getFeatures(QgsFeatureRequest().setFlags(
+                                               QgsFeatureRequest.NoGeometry))}):
+        raise QgsProcessingException(f"Writing {', '.join(names)} to {layer.source()} failed")
 
 
 def _mask_coniferous_with_cover(cover_1m, coniferous_raster, min_cover, mask_path, coniferous_masked_path,

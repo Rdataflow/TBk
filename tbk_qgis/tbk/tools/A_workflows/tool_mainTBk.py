@@ -13,7 +13,7 @@ from qgis._core import QgsProcessingFeatureSourceDefinition, QgsFeatureRequest, 
     QgsProcessingMultiStepFeedback, QgsProcessingParameterField, QgsWkbTypes, QgsProcessingParameterNumber, \
     QgsApplication, QgsProcessingUtils
 
-from tbk_qgis.tbk.general.memory_utility import release_unused_layers
+from tbk_qgis.tbk.general.memory_utility import free_memory_mb, release_unused_layers
 from tbk_qgis.tbk.general.tbk_utilities import (getVectorSaveOptions, dict_diff, finalize_TBk, SubprocessTimer,
                                                 write_tbk_gpkg_metadata, raster_window_vrt, embed_tbk_styles,
                                                 TBK_STAND_MAP_STYLES, TBK_LOCAL_DENSITY_STYLES)
@@ -1409,23 +1409,12 @@ def _worker_memory_mb(region_area_m2, raster, base_mb, bytes_per_pixel):
 
 def _available_memory_mb():
     """
-    Memory available for new processes [MB]: TBK_WORKER_MEMORY_MB if set, else MemAvailable (Linux) or
-    psutil (if installed). None if unknown: then the workers are not limited by memory.
+    Memory available for new processes [MB]: TBK_WORKER_MEMORY_MB if set, else the free memory of the computer.
+    None if unknown: then the workers are not limited by memory.
     """
     if os.environ.get('TBK_WORKER_MEMORY_MB'):
         return float(os.environ['TBK_WORKER_MEMORY_MB'])
-    try:
-        with open('/proc/meminfo') as f:
-            for line in f:
-                if line.startswith('MemAvailable:'):
-                    return int(line.split()[1]) / 1024
-    except OSError:
-        pass
-    try:
-        import psutil
-        return psutil.virtual_memory().available / 2 ** 20
-    except ImportError:
-        return None
+    return free_memory_mb()
 
 
 def _process_region_local_density(job, context, feedback, log_line):
@@ -1805,6 +1794,8 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
         memory_budget *= 0.9
         wf_log(f"Memory for workers: {memory_budget:.0f} MB, estimates per region "
                f"{min(j.get('memory_mb') or 0 for j in region_jobs)}-{max(j.get('memory_mb') or 0 for j in region_jobs)} MB")
+    elif any(j.get('memory_mb') for j in region_jobs):
+        wf_log("Free memory unknown: workers are not limited by memory (set TBK_WORKER_MEMORY_MB to limit them)")
     waiting_for_memory = set()
     temp_root = tempfile.mkdtemp(prefix='workers_', dir=QgsProcessingUtils.tempFolder())
     try:

@@ -4,9 +4,50 @@ Release memory and files between the steps of long workflows.
 
 import ctypes
 import ctypes.util
+import os
+import re
+import subprocess
+import sys
 
 from qgis.PyQt.QtCore import QCoreApplication, QEvent, QThread
 from qgis.core import QgsMapLayer
+
+
+def free_memory_mb():
+    """
+    Memory of this computer that new processes can use without swapping [MB], including file caches. None if unknown.
+    Without psutil: QGIS for Windows and macOS does not include it.
+    """
+    try:
+        if os.name == 'nt':
+            return _free_memory_windows() / 2 ** 20
+        if sys.platform == 'darwin':
+            return _free_memory_macos(subprocess.run(['/usr/bin/vm_stat'], capture_output=True, text=True,
+                                                     check=True, timeout=10).stdout) / 2 ** 20
+        with open('/proc/meminfo') as f:
+            return int(re.search(r'^MemAvailable:\s+(\d+)', f.read(), re.MULTILINE).group(1)) / 1024
+    except (OSError, subprocess.SubprocessError, AttributeError):  # AttributeError: value not found
+        return None
+
+
+def _free_memory_windows():
+    class MemoryStatusEx(ctypes.Structure):
+        _fields_ = [('dwLength', ctypes.c_uint32), ('dwMemoryLoad', ctypes.c_uint32)] + [
+            (name, ctypes.c_uint64) for name in ('ullTotalPhys', 'ullAvailPhys', 'ullTotalPageFile', 'ullAvailPageFile',
+                                                 'ullTotalVirtual', 'ullAvailVirtual', 'ullAvailExtendedVirtual')]
+
+    status = MemoryStatusEx(dwLength=ctypes.sizeof(MemoryStatusEx))
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        raise OSError("GlobalMemoryStatusEx failed")
+    # ullAvailPageFile: RAM and page file not promised to a process yet. Windows refuses more than that.
+    return min(status.ullAvailPhys, status.ullAvailPageFile)
+
+
+def _free_memory_macos(vm_stat):
+    """Free and inactive pages in the output of vm_stat, the same as psutil counts as available."""
+    page_size = int(re.search(r'page size of (\d+) bytes', vm_stat).group(1))
+    return page_size * sum(int(re.search(rf'^Pages {name}:\s+(\d+)', vm_stat, re.MULTILINE).group(1))
+                           for name in ('free', 'speculative', 'inactive'))
 
 
 def release_unused_layers(context, layers_before, variables=(), keep_ids=()):

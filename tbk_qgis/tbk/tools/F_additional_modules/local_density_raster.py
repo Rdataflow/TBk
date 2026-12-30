@@ -190,6 +190,28 @@ def transform_geometries(layer, function, feedback=None):
     return result
 
 
+def clip_large_polygons(layer, rect, margin=200, min_vertices=2000):
+    """
+    Cut the large polygons of layer (memory layer) to rect plus margin [m], before they are intersected with the stands in
+    rect: every intersection goes through all vertices of a density polygon, which can have over 100 000 of them
+    and extend over many km. The margin keeps all segments near the stands unchanged.
+    """
+    rect = rect.buffered(margin)
+    box = QgsGeometry.fromRect(rect)
+    changes = {}
+    for f in layer.getFeatures(QgsFeatureRequest().setNoAttributes()):
+        geom = f.geometry()
+        if geom.constGet().nCoordinates() > min_vertices and not rect.contains(geom.boundingBox()):
+            clipped = geom.intersection(box)
+            if QgsWkbTypes.flatType(clipped.wkbType()) == QgsWkbTypes.GeometryCollection:
+                clipped.convertGeometryCollectionToSubclass(QgsWkbTypes.PolygonGeometry)
+            if not clipped.isEmpty() and clipped.type() == QgsWkbTypes.PolygonGeometry:
+                clipped.convertToMultiType()
+                changes[f.id()] = clipped
+    if changes and not layer.dataProvider().changeGeometryValues(changes):
+        raise QgsProcessingException("Could not cut the density polygons")
+
+
 def make_valid(geom):
     """
     As native:fixgeometries with METHOD 1 (structure) for polygons.

@@ -38,7 +38,8 @@ import processing
 
 from tbk_qgis.tbk.general.tbk_utilities import *
 from tbk_qgis.tbk.general.memory_utility import release_unused_layers
-from tbk_qgis.tbk.tools.F_additional_modules.local_density_raster import (class_metrics, density_class_raster, make_valid,
+from tbk_qgis.tbk.tools.F_additional_modules.local_density_raster import (class_metrics, clip_large_polygons,
+                                                                          density_class_raster, make_valid,
                                                                           polygonize_density_classes, smooth_by_buffering,
                                                                           transform_geometries, zonal_means)
 from tbk_qgis.tbk.tools.F_additional_modules.tbk_qgis_processing_algorithm_toolsF import TBkProcessingAlgorithmToolF
@@ -648,6 +649,9 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
             # if there aren't any overlapping local densities continue with next group
             if len(den_polys_g) == 0:
                 continue
+
+            # every intersection goes through all vertices of a density polygon: leave out those far from the group
+            clip_large_polygons(den_polys_g, stands_g.extent())
 
             # intersection stands belong to the i-th group & local densities potentially overlapping
             param = {'INPUT': den_polys_g, 'OVERLAY': stands_g, 'INPUT_FIELDS': ['class'], 'OVERLAY_FIELDS': stands_fields,

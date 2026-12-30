@@ -668,8 +668,12 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         if overwrite or not _step_output_done(parameters['final_stand_map']):
             if os.path.exists(parameters['final_stand_map']):
                 os.remove(parameters['final_stand_map'])
+            layers_before = set(context.temporaryLayerStore().mapLayers())
             finalize_TBk(parameters['stands_dg_nh_vegZone'], parameters['final_stand_map'],
                         context=context, feedback=feedback)
+            # its intermediate copies of the stand map would stay in memory (several GB for all regions of a large run)
+            # until the end of the run, which leaves less memory for the local density workers
+            release_unused_layers(context, layers_before)
             write_tbk_gpkg_metadata(parameters['final_stand_map'], self._get_version_line(context),
                                     self.displayName(), os.path.join(bk_process_dir, 'workflow_input_config.txt'),
                                     feedback)

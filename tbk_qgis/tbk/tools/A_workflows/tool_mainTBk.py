@@ -128,7 +128,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         self.addParameter(parameter)
 
         parameter = QgsProcessingParameterBoolean('fast_buffer_smoothing',
-                                                  "Local densities: fast buffer smoothing (about twice as fast, "
+                                                  "Local densities: fast buffer smoothing (3 to 6 times as fast, "
                                                   "results differ slightly)",
                                                   defaultValue=False)
         self._add_advanced_parameter(parameter)

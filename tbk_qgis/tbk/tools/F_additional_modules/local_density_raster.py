@@ -257,21 +257,26 @@ def drop_hidden_corners(geom, distance, segments):
 def smooth_by_buffering(geom, distance, fast=False):
     """
     Minus buffer by distance, then plus buffer by distance + 1.5 m: removes thin parts.
-    fast: leave out hidden corners before the minus buffer and buffer very large polygons in tiles, the results differ
-    slightly
+    fast: leave out hidden corners before the minus buffer, 3 instead of 5 segments per quarter circle in the minus
+    buffer and very large polygons in tiles, the results differ slightly
     """
+    minus_segments = 5
     if fast:
-        geom = drop_hidden_corners(geom, distance, 5)
+        # most of the time goes into the minus buffer of the raster steps. With 3 segments more corners can be left out,
+        # and the two deviations partly cancel out: without these corners the polygon gets smaller, with coarser arcs
+        # the minus buffer takes away less
+        minus_segments = 3
+        geom = drop_hidden_corners(geom, distance, minus_segments)
         if geom.constGet().nCoordinates() > 60000:
-            return _smooth_in_tiles(geom, distance, distance + 1.5)
-    shrunk = geom.buffer(-distance, 5)
+            return _smooth_in_tiles(geom, distance, distance + 1.5, minus_segments)
+    shrunk = geom.buffer(-distance, minus_segments)
     if shrunk.isNull() or shrunk.isEmpty():
         return None
     shrunk.convertToMultiType()
     return shrunk.buffer(distance + 1.5, 5)
 
 
-def _smooth_in_tiles(geom, minus, plus, tile=600):
+def _smooth_in_tiles(geom, minus, plus, minus_segments, tile=600):
     """
     Minus buffer, then plus buffer, tile by tile: the time GEOS needs for a buffer grows faster than the number of
     vertices. Every tile is computed with everything within the reach of both buffers around it.
@@ -291,7 +296,7 @@ def _smooth_in_tiles(geom, minus, plus, tile=600):
         for y, y_end in zip(ys, ys[1:]):
             rect = QgsRectangle(x, y, x_end, y_end)
             part = column.intersection(QgsGeometry.fromRect(rect.buffered(reach)))
-            shrunk = part.buffer(-minus, 5) if not part.isEmpty() else part
+            shrunk = part.buffer(-minus, minus_segments) if not part.isEmpty() else part
             if not shrunk.isEmpty():
                 part = shrunk.buffer(plus, 5).intersection(QgsGeometry.fromRect(rect))
                 if not part.isEmpty():

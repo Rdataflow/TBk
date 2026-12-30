@@ -235,8 +235,8 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         parameter = QgsProcessingParameterBoolean(
             self.FAST_BUFFER_SMOOTHING,
             self.tr(
-                "Fast buffer smoothing: leave out raster steps hidden from the minus buffer."
-                "\nAbout twice as fast and as accurate, but the results differ slightly (about 0.3% of the area)."
+                "Fast buffer smoothing: leave out raster steps hidden from the minus buffer, with coarser arcs."
+                "\n3 to 6 times as fast, but the results differ slightly (boundaries by about 10 cm)."
             ),
             defaultValue=False
         )
@@ -978,7 +978,7 @@ To a copy of the TBk stand map attributes with metrics about each local density 
 <h3>Buffer distance of buffer smoothing</h3>
 <p>float / [m], default 7m</p>
 <h3>Fast buffer smoothing</h3>
-<p>Check box: if unchecked (default) all corners of the pixel outlines are buffered. If checked, corners hidden from the minus buffer are left out. This is about twice as fast and as accurate, but the results differ slightly (about 0.3% of the area).</p>
+<p>Check box: if unchecked (default) all corners of the pixel outlines are buffered. If checked, corners hidden from the minus buffer are left out, and its arcs are coarser (3 instead of 5 segments per quarter circle). The smoothing is 3 to 6 times as fast, but the results differ slightly: boundaries move by about 10 cm on average, the total area by 0.1%.</p>
 <h3>Save unclipped local densities as layer / .gpkg.</h3>
 <p>Check box: if checked unclipped geometries of local density classes are saved as layer / .gpkg having suffix <i>_unclipped</i>.</p>
 <h3>Grid cell size for grouping stands by their x_min & y_min overlapping</h3>

@@ -534,9 +534,13 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
             den_polys = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
             # f_save_as_gpkg(den_polys, "den_polys_without_holes")
 
-        # fix geometries before buffering to prevent crashes from polygonize artifacts (self-intersections etc.)
-        log(f"[{elapsed()}] fix geometries before buffer smoothing ...")
-        den_polys = transform_geometries(den_polys, make_valid, feedback)
+        # fix geometries before buffering to prevent crashes from polygonize artifacts (self-intersections etc.).
+        # Not needed for the fast buffer smoothing: polygons from a raster at most touch themselves at a pixel corner, which
+        # the buffers can handle, and the result of a buffer is always valid
+        fast_smoothing = fast_buffer_smoothing and buffer_smoothing and buffer_smoothing_dist != 0
+        if not fast_smoothing:
+            log(f"[{elapsed()}] fix geometries before buffer smoothing ...")
+            den_polys = transform_geometries(den_polys, make_valid, feedback)
 
         # filter sub-threshold polygons before buffering: the negative buffer eliminates them anyway,
         # so filtering first avoids running the buffer over potentially millions of tiny raster fragments
@@ -555,7 +559,8 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
                                              feedback)
 
         log(f"[{elapsed()}] fix geometries of local densities and selected stands ...")
-        den_polys = transform_geometries(den_polys, make_valid, feedback)
+        if not fast_smoothing:
+            den_polys = transform_geometries(den_polys, make_valid, feedback)
         param = {'INPUT': stands, 'METHOD': 1, 'OUTPUT': 'TEMPORARY_OUTPUT'}
         algoOutput = processing.run("native:fixgeometries", param, context=context, feedback=feedback,
                                     is_child_algorithm=True)

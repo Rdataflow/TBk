@@ -31,11 +31,9 @@ import time
 from datetime import timedelta
 
 import glob
+import math
 
 from qgis.PyQt.QtCore import QCoreApplication
-from qgis.analysis import (
-    QgsRasterCalculator,
-    QgsRasterCalculatorEntry)
 import processing
 
 from tbk_qgis.tbk.general.tbk_utilities import *
@@ -285,66 +283,44 @@ class TBkPrepareVhmAlgorithm(TBkProcessingAlgorithmToolY):
         if crop_vhm:
             feedback.pushInfo("clip vhm...")
             if rasterize_mask:
-
                 vhm_lyr = QgsRasterLayer(vhm_input, 'vhm')
-                if not vhm_lyr.isValid():
-                    print('VHM Layer failed to load!')
-                raster_size = vhm_lyr.rasterUnitsPerPixelX()
+                mask_layer = QgsVectorLayer(mask, "union_tmp", "ogr")
+                for layer in (vhm_lyr, mask_layer):
+                    if not layer.isValid():
+                        raise QgsProcessingException(f"Layer failed to load: {layer.source()}")
+
+                # extent of the mask, extended to whole pixels of the vhm
+                x_res, y_res = vhm_lyr.rasterUnitsPerPixelX(), vhm_lyr.rasterUnitsPerPixelY()
+                x0, y0 = vhm_lyr.extent().xMinimum(), vhm_lyr.extent().yMaximum()
+                mask_extent = mask_layer.extent().intersect(vhm_lyr.extent())
+                if mask_extent.isEmpty():
+                    raise QgsProcessingException("The mask does not overlap the VHM")
+                extent = "{0},{1},{2},{3}".format(x0 + math.floor((mask_extent.xMinimum() - x0) / x_res) * x_res,
+                                                  x0 + math.ceil((mask_extent.xMaximum() - x0) / x_res) * x_res,
+                                                  y0 - math.ceil((y0 - mask_extent.yMinimum()) / y_res) * y_res,
+                                                  y0 - math.floor((y0 - mask_extent.yMaximum()) / y_res) * y_res)
+                # keep the data type of the vhm: number of the option of gdal:rastercalculator
+                data_types = {Qgis.DataType.Byte: 0, Qgis.DataType.Int16: 1, Qgis.DataType.UInt16: 2,
+                              Qgis.DataType.UInt32: 3, Qgis.DataType.Int32: 4, Qgis.DataType.Float32: 5,
+                              Qgis.DataType.Float64: 6}
+                data_type = data_types.get(vhm_lyr.dataProvider().dataType(1), 5)
+                del layer, vhm_lyr, mask_layer
 
                 feedback.pushInfo("rasterize mask...")
-                mask_layer = QgsVectorLayer(mask, "union_tmp", "ogr")
-                mask_extent = mask_layer.extent()
-                extent = "{0},{1},{2},{3} [EPSG:{4}]".format(mask_extent.xMinimum(), mask_extent.xMaximum(),
-                                                             mask_extent.yMinimum(), mask_extent.yMaximum(),
-                                                             mask_layer.sourceCrs().srsid())
-
-                param = {'INPUT': mask, 'FIELD': None, 'BURN': 1, 'UNITS': raster_size, 'WIDTH': xRes, 'HEIGHT': yRes,
-                         'EXTENT': extent, 'NODATA': vNA, 'OPTIONS': '', 'DATA_TYPE': 0, 'INIT': vNA, 'INVERT': False,
-                         'EXTRA': '-co COMPRESS=LZW ', 'OUTPUT': tmp_mask}
-                algoOutput = processing.run("gdal:rasterize", param, context=context, feedback=feedback, is_child_algorithm=True)
-                # os.system("gdal_rasterize -burn 1 -at -tr " + str(xRes) + " " + str(yRes) + " -ot Byte -init "
-                #        + str(vNA) + " -a_nodata " + str(vNA) + " -co COMPRESS=LZW " + mask + " " + tmp_mask)
+                param = {'INPUT': mask, 'FIELD': None, 'BURN': 1, 'UNITS': 1,  # Georeferenced units
+                         'WIDTH': x_res, 'HEIGHT': y_res, 'EXTENT': extent, 'NODATA': 0, 'OPTIONS': '',
+                         'DATA_TYPE': 0, 'INIT': 0, 'INVERT': False, 'EXTRA': '-at -co COMPRESS=LZW',
+                         'OUTPUT': tmp_mask}
+                processing.run("gdal:rasterize", param, context=context, feedback=feedback, is_child_algorithm=True)
 
                 feedback.pushInfo("mask vhm...")
-                # param = {'raster':tmp_mask,'input':vhm_input,'maskcats':'*','-i':False,
-                # 'output':tmp_cropped,'GRASS_REGION_PARAMETER':None,'GRASS_REGION_CELLSIZE_PARAMETER':0,
-                # 'GRASS_RASTER_FORMAT_OPT':'','GRASS_RASTER_FORMAT_META':''}
-                # algoOutput = processing.run("grass7:r.mask.rast", param)
-
-                mask_lyr = QgsRasterLayer(tmp_mask, 'mask')
-                if not mask_lyr.isValid():
-                    print('Mask Layer failed to load!')
-
-                entries = []
-                vhm_entry = QgsRasterCalculatorEntry()
-                vhm_entry.raster = vhm_lyr
-                vhm_entry.ref = vhm_lyr.name() + "@1"
-                vhm_entry.bandNumber = 1
-                entries.append(vhm_entry)
-                mask_entry = QgsRasterCalculatorEntry()
-                mask_entry.raster = mask_lyr
-                mask_entry.ref = mask_lyr.name() + "@1"
-                mask_entry.bandNumber = 1
-                entries.append(mask_entry)
-
-                context = QgsCoordinateTransformContext()
-                calc = QgsRasterCalculator(vhm_lyr.name() + '@1 * ' + mask_lyr.name() + '@1', tmp_cropped, "GTiff",
-                                           vhm_lyr.extent(), vhm_lyr.width(), vhm_lyr.height(), entries, context)
-
-                calc.processCalculation()
-                print(calc.lastError())
-
-                del vhm_lyr
-                del mask_lyr
-
-                param = {'INPUT': tmp_cropped,
-                         'CRS': QgsCoordinateReferenceSystem('EPSG:{0}'.format(mask_layer.sourceCrs().srsid()))}
-                algoOutput = processing.run("gdal:assignprojection", param, context=context, feedback=feedback, is_child_algorithm=True)
-
-                ## TODO: find gdal / rasterio solution (not found yet)
-                # os.system("\"" + arcgis_python + "\" " + tbk_tool_path + "\\pre_processing\\extract_by_mask.py" + " " + vhm_input + " " + tmp_mask + " " + tmp_cropped)
-
-                del mask_layer
+                # NoData where the mask or the vhm is NoData
+                param = {'INPUT_A': vhm_input, 'BAND_A': 1, 'INPUT_B': tmp_mask, 'BAND_B': 1, 'FORMULA': 'A',
+                         'NO_DATA': vNA, 'RTYPE': data_type, 'OPTIONS': '',
+                         'EXTRA': '--extent=intersect --co=COMPRESS=LZW --co=TILED=YES --co=BIGTIFF=YES',
+                         'OUTPUT': tmp_cropped}
+                processing.run("gdal:rastercalculator", param, context=context, feedback=feedback,
+                               is_child_algorithm=True)
             else:
                 param = {'INPUT': vhm_input, 'MASK': mask, 'SOURCE_CRS': None, 'TARGET_CRS': None, 'NODATA': vNA,
                          'ALPHA_BAND': False, 'CROP_TO_CUTLINE': True, 'KEEP_RESOLUTION': False,

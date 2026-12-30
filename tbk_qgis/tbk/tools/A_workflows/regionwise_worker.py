@@ -74,6 +74,7 @@ def main(job_file):
     Processing.initialize()
     registry = QgsApplication.processingRegistry()
 
+    from tbk_qgis.tbk.general.tbk_version_info import format_tbk_version
     from tbk_qgis.tbk_qgis_provider import TBkProvider
     tbk_provider = TBkProvider()  # keep a reference, else it is garbage-collected
     registry.addProvider(tbk_provider)
@@ -133,8 +134,9 @@ def main(job_file):
 
     job = spec['job']
     start = time.time()
-    print(f"Region {job['region_name']} ({job['index']}/{job['total']}), worker pid {os.getpid()}, "
+    print(f"{job.get('label') or 'Region ' + job['region_name']} ({job['index']}/{job['total']}), worker pid {os.getpid()}, "
           f"python {sys.executable}", flush=True)
+    print(format_tbk_version(), flush=True)  # version and git commit of the code this worker runs
     if job.get('task', 'region') == 'local_density':
         _process_region_local_density(job, context, feedback, lambda line: print(line, flush=True))
     elif job.get('task') == 'merge':

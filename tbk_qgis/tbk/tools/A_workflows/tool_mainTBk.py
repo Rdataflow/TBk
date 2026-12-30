@@ -758,8 +758,8 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
                         _process_region_local_density(ld_job, context, feedback, wf_log)
                 processing_step = processing_step + len(region_jobs)
                 feedback.setCurrentStep(processing_step)
-                if not _merge_region_local_densities(ld_jobs, local_density_dir, n_workers, context, feedback, wf_log,
-                                                     processing_step):
+                if not _merge_region_local_densities(ld_jobs, local_density_dir, bk_process_dir, n_workers, context,
+                                                     feedback, wf_log, processing_step):
                     return {}
                 _mark_step_output_done(local_density_output, feedback)
                 ld_elapsed = str(timedelta(seconds=round(time.time() - ld_start)))
@@ -1509,7 +1509,8 @@ def _process_region_local_density(job, context, feedback, log_line):
     step(f"<- local density of region {region_name} done")
 
 
-def _merge_region_local_densities(ld_jobs, local_density_dir, n_workers, context, feedback, wf_log, step_offset):
+def _merge_region_local_densities(ld_jobs, local_density_dir, bk_process_dir, n_workers, context, feedback, wf_log,
+                                  step_offset):
     """
     Merge the regions' local densities (regions/<R>/local_density/local_densities) into
     local_density_dir: TBk_local_densities.gpkg and TBk_Bestandeskarte_local_densities.gpkg (all
@@ -1536,7 +1537,7 @@ def _merge_region_local_densities(ld_jobs, local_density_dir, n_workers, context
              'output': os.path.join(local_density_dir, 'TBk_local_densities.gpkg')},
             {'task': 'merge', 'kind': 'append', 'sources': stand_files + stands_without, 'styles': TBK_STAND_MAP_STYLES,
              'output': os.path.join(local_density_dir, 'TBk_Bestandeskarte_local_densities.gpkg')}],
-            local_density_dir, n_workers, context, feedback, wf_log, step_offset):
+            bk_process_dir, n_workers, context, feedback, wf_log, step_offset):
         return False
     wf_log(f"Merged local densities of {len(ld_files)} regions"
            + (f" ({len(stands_without)} regions without local densities)" if stands_without else ""))
@@ -1546,10 +1547,11 @@ def _merge_region_local_densities(ld_jobs, local_density_dir, n_workers, context
 MERGE_WORKER_MIN_BYTES = 20 * 2 ** 20
 
 
-def _run_merges(merge_jobs, log_dir, n_workers, context, feedback, wf_log, step_offset):
+def _run_merges(merge_jobs, bk_process_dir, n_workers, context, feedback, wf_log, step_offset):
     """
     Run the merges (see _process_merge), with n_workers > 1 in parallel worker processes, except for small ones: starting
-    a worker takes longer. Returns False if canceled.
+    a worker takes longer. The worker logs are kept: bk_process/merge_logs/<output>/region_worker_merge.log.
+    Returns False if canceled.
     """
     for job in merge_jobs:
         job['region_area_m2'] = sum(os.path.getsize(path) for path in job['sources'] if os.path.exists(path))
@@ -1570,7 +1572,7 @@ def _run_merges(merge_jobs, log_dir, n_workers, context, feedback, wf_log, step_
     if not merge_jobs:
         return True
 
-    log_root = os.path.join(log_dir, 'merge_logs')
+    log_root = os.path.join(bk_process_dir, 'merge_logs')
     for i, job in enumerate(merge_jobs):
         name = os.path.splitext(os.path.basename(job['output']))[0]
         # keys of the region jobs used by _run_regions_parallel(): the largest merges (region_area_m2) start first
@@ -1584,7 +1586,6 @@ def _run_merges(merge_jobs, log_dir, n_workers, context, feedback, wf_log, step_
         raise QgsProcessingException(
             f"{len(failed)} of {len(merge_jobs)} merges failed: {[name for name, _ in failed]}. See the worker logs: "
             f"{[log_path for _, log_path in failed]}. Run the tool again with the same output folder to resume.")
-    shutil.rmtree(log_root, ignore_errors=True)
     return True
 
 
@@ -1821,8 +1822,11 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
                                'sys_path': sys.path, 'parent_pid': os.getpid(), 'heartbeat': heartbeat},
                               f, indent=1, default=str)
                 log_path = os.path.join(job['region_root_dir'], f'region_worker{suffix}.log')
-                # a retry appends to the log of the stalled attempt
-                log_file = open(log_path, 'w' if attempts[job['region_name']] == 1 else 'a', encoding='utf-8')
+                # logs of earlier runs in the same output folder (resumed runs) and of stalled attempts are kept
+                log_file = open(log_path, 'a', encoding='utf-8')
+                if log_file.tell() and attempts[job['region_name']] == 1:
+                    log_file.write(f"\n=== New run {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+                    log_file.flush()
                 if attempts[job['region_name']] > 1:
                     log_file.write(f"\n=== Retry {attempts[job['region_name']]} (previous attempt stalled) ===\n")
                     log_file.flush()

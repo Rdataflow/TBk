@@ -109,10 +109,10 @@ def add_coniferous_proportion(working_root,
         # leaves the file locked open under Windows until the whole run's context is torn down -
         # the explicit cleanup then fails with "Permission denied" (verified in isolation: same
         # context -> same lock regardless of is_child_algorithm; no shared context -> no lock).
-        # Fast compression for this large temp file. No TILED=YES: the block layout changes how gdalwarp splits
+        # Fastest compression for this large temp file (DEFLATE took half of the time). No TILED=YES: the block layout changes how gdalwarp splits
         # the work, and with it the rounding of values exactly between 0 and 1
         param = {'INPUT': dg_layer_os, 'SOURCE_CRS': None, 'TARGET_CRS': None, 'RESAMPLING': 1, 'NODATA': None,
-                 'TARGET_RESOLUTION': 1, 'OPTIONS': 'COMPRESS=DEFLATE|ZLEVEL=1|BIGTIFF=IF_SAFER', 'DATA_TYPE': 0,
+                 'TARGET_RESOLUTION': 1, 'OPTIONS': 'COMPRESS=PACKBITS|BIGTIFF=IF_SAFER', 'DATA_TYPE': 0,
                  'TARGET_EXTENT': None, 'TARGET_EXTENT_CRS': None, 'MULTITHREADING': False, 'EXTRA': '',
                  'OUTPUT': tmp_files["dg_layer_os_1m"]}
         algoOutput = processing.run("gdal:warpreproject", param, feedback=feedback)

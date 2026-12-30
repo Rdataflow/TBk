@@ -258,7 +258,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         # the run's bk_process_dir, so the full run - not just individual steps - has a
         # persisted record of what was actually used. Named distinctly from "input_config.txt":
         # without regions, child steps (stand delineation, simplify & clean) share this
-        # bk_process_dir and write their own input_config.txt into it.
+        # bk_process_dir and write their own input_config.txt and input_config_simplify.txt into it.
         try:
             write_dict_to_toml_file(self._extract_context_params(parameters, context).__dict__, bk_process_dir,
                                     file_name="workflow_input_config.txt",
@@ -1142,7 +1142,7 @@ def _process_region(job, parameters, context, feedback, log_line):
 
     # region outpoot roots
     parameters_region["output_root"] = region_root_dir
-    parameters_region["working_root"] = region_root_dir if whole_perimeter else region_bk_process_dir
+    parameters_region["working_root"] = region_root_dir  # the tools add bk_process
     parameters_region["result_dir"] = region_root_dir
 
     parameters_region['output_stand_boundaries'] = os.path.join(region_bk_process_dir, "stand_boundaries.gpkg")

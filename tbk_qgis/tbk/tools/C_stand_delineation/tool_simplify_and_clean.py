@@ -157,7 +157,8 @@ class TBkSimplifyAndCleanAlgorithm(TBkProcessingAlgorithmToolC):
 
         # Write the used parameters in a toml file
         try:
-            write_dict_to_toml_file(params.__dict__, working_root)
+            # (not input_config.txt: the stand delineation writes it into the same folder)
+            write_dict_to_toml_file(params.__dict__, working_root, file_name="input_config_simplify.txt")
         except Exception:
             feedback.pushWarning('The TOML file was not written in the output folder because an error occurred')
 

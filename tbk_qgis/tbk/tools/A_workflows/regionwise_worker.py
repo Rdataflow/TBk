@@ -2,7 +2,7 @@
 Worker process of «Generate BK» with n_workers > 1 (see _run_regions_parallel in
 tool_mainTBk.py): starts a headless QGIS, registers the TBk and GRASS providers and processes
 one region with _process_region() (or, for job['task'] == 'local_density', its local densities with
-_process_region_local_density()).
+_process_region_local_density(); for 'merge', it merges one result of all regions with _process_merge()).
 
 Usage: <python of the running QGIS> regionwise_worker.py <region_worker_job.json>
 
@@ -84,7 +84,7 @@ def main(job_file):
         registry.addProvider(grass_provider)
 
     from tbk_qgis.tbk.tools.A_workflows.tool_mainTBk import _process_region, \
-        _process_region_local_density
+        _process_region_local_density, _process_merge
 
     class PrintFeedback(QgsProcessingFeedback):
         """Writes all messages to stdout (the region's worker log)."""
@@ -137,6 +137,8 @@ def main(job_file):
           f"python {sys.executable}", flush=True)
     if job.get('task', 'region') == 'local_density':
         _process_region_local_density(job, context, feedback, lambda line: print(line, flush=True))
+    elif job.get('task') == 'merge':
+        _process_merge(job, context, feedback)
     else:
         _process_region(job, spec['parameters'], context, feedback, lambda line: print(line, flush=True))
     print(f"Region {job['region_name']} done ({time.time() - start:.0f} s)", flush=True)

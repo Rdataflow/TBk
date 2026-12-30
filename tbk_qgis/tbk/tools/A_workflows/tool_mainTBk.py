@@ -552,119 +552,57 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         log.info(f"All {len(region_ID_prefix)} Regions processed: \n{region_ID_prefix}")
         log.info(f"Layer results per region: \n{regions_stand_map}")
 
-        # write to working dir for compatibility with the following tools: the region stand maps
-        # already carry DG/NH (computed per region), so they are merged as stands_dg_nh.gpkg
-        merged = os.path.join(bk_process_dir, 'stands_dg_nh.gpkg')
+        # Merges of the region results, all independent of each other: each one is a job, in parallel with n_workers > 1.
+        # The region stand maps already carry DG/NH and the vegetation zone (computed per region).
+        # (without regions, _process_region already wrote the outputs there)
+        dg_dir = self._get_dg_output_dir(result_dir)
+        merge_jobs = []
 
-        # the region layers loaded for each merge are released after it: they would stay in the context with
-        # their files open until the end (two files per region and merge, too many with many regions)
-        layers_before_merges = set(context.temporaryLayerStore().mapLayers())
+        def add_merge_job(kind, sources, output, **options):
+            if overwrite or not _step_output_done(output):
+                merge_jobs.append(dict(options, task='merge', kind=kind, sources=sources, output=output,
+                                       tmp_dir=bk_process_dir))
+            else:
+                print(f"Skipped merge of {os.path.basename(output)}, file already exists (overwrite = False)")
 
-        # if True or not os.path.exists(merged): # force overwrite
-        # (without regions, _process_region already wrote it there)
-        if has_regions and (overwrite or not _step_output_done(merged)):
-            print(f"Now merging into one single Stand Map")
-            processing.run("TBk:TBk postprocess merge stand maps", {
-                'tbk_map_layers': regions_stands_dg_nh,
-                'id_prefix': 2,  # '2' corresponds to the "custom" option
-                'custom_prefix_list': str(region_ID_prefix),  # Pass the list as a string
-                'OUTPUT': merged
-            }, context=context, feedback=feedback, is_child_algorithm=True)
-            _mark_step_output_done(merged, feedback)
-            release_unused_layers(context, layers_before_merges)
-
-        else:
-            print(f"Skipped Region merge, file already exists (overwrite = False)")
-
-        # --- Merge bk process
-
-        if merge_bk_process:
-            # Mapping each list to a name (for vector data)
-            gpkg_to_merge = {
-                'stand_boundaries': regions_stand_boundaries,
-                'stands_merged': regions_stands_merged,
-                'stands_clipped': regions_stands_clipped,
-                'stands_simplified': regions_stands_simplified,
-                'stands_highest_tree': regions_stands_highest_tree,
-            }
-
-            # Mapping for raster data
-            raster_to_merge = {
-                'classified_raw': regions_classified_raw,
-                'classified_smooth_1': regions_classified_smooth_1,
-                'classified_smooth_2': regions_classified_smooth_2,
-            }
-
-            # Handle vector data
-            for list_name, region_list_item in gpkg_to_merge.items():
-                # Set up the output file path for vector data
-                merged = os.path.join(bk_process_dir, f'{list_name}.gpkg')
-
-                # Check if we need to overwrite or if the file doesn't exist
-                if overwrite or not _step_output_done(merged):
-                    print(f"Now merging {list_name} regions into one single vector file")
-                    processing.run("TBk:TBk postprocess merge stand maps", {
-                        'tbk_map_layers': region_list_item,  # List of vector layers to merge
-                        'id_prefix': 2,  # Custom prefix
-                        # bk_process_region_ID_prefix, not region_ID_prefix: these debug/
-                        # troubleshooting lists never include small regions (fast path skips
-                        # the delineation chain that produces them), so it must stay aligned
-                        # with region_list_item's (shorter) length instead of all regions
-                        'custom_prefix_list': str(bk_process_region_ID_prefix),  # Pass the list as a string
-                        'OUTPUT': merged  # Output path for the merged vector file
-                    }, context=context, feedback=feedback, is_child_algorithm=True)
-                    _mark_step_output_done(merged, feedback)
-                    release_unused_layers(context, layers_before_merges)
-
-            # Handle raster data
-            for list_name, region_list_item in raster_to_merge.items():
-                # Set up the output file path for raster data
-                merged_raster = os.path.join(bk_process_dir, f'{list_name}.tif')
-
-                # Check if we need to overwrite or if the file doesn't exist
-                if overwrite or not _step_output_done(merged_raster):
-                    print(f"Now merging {list_name} regions into one single raster file")
-
-                    # Run raster merging using GDAL (or appropriate processing tool for rasters)
-                    processing.run("gdal:merge", {
-                        'INPUT': region_list_item,  # List of raster layers to merge
-                        'OUTPUT': merged_raster,  # Output path for the merged raster file
-                        'NODATA_INPUT': 0,  # Define NoData value in input rasters
-                        'NODATA_OUTPUT': 0,  # Define NoData value in output raster
-                        'DATA_TYPE': 4,  # Use the same data type as inputs
-                        'SEPARATE': False,  # False ensures layers are merged, not stacked
-                        'PREFERRED': 'FIRST',  # Keeps the first valid data (prevents overwriting)
-                        'OPTIONS': parameters['gdal_create_options']
-                    }, context=context, feedback=feedback, is_child_algorithm=True)
-                    _mark_step_output_done(merged_raster, feedback)
-                    release_unused_layers(context, layers_before_merges)
-
-        # --- Mosaic the per-region DG layers (each masked to its own perimeter) into
-        # result_dir/dg_layers, where the following tools and TBkCreateProject expect them
+        if has_regions:
+            add_merge_job('stands', [os.path.join(r, 'bk_process', 'stands_dg_nh_vegZone.gpkg') for r in region_root_dirs],
+                          os.path.join(bk_process_dir, 'stands_dg_nh_vegZone.gpkg'), prefixes=region_ID_prefix)
+            add_merge_job('stands', regions_stands_dg_nh, os.path.join(bk_process_dir, 'stands_dg_nh.gpkg'),
+                          prefixes=region_ID_prefix)
+        if merge_bk_process and bk_process_region_ID_prefix:
+            # bk_process_region_ID_prefix, not region_ID_prefix: these debug/troubleshooting lists never include small
+            # regions (fast path skips the delineation chain that produces them), so it must stay aligned with their
+            # (shorter) length instead of all regions
+            for name, sources in {'stand_boundaries': regions_stand_boundaries,
+                                  'stands_merged': regions_stands_merged,
+                                  'stands_clipped': regions_stands_clipped,
+                                  'stands_simplified': regions_stands_simplified,
+                                  'stands_highest_tree': regions_stands_highest_tree}.items():
+                add_merge_job('stands', sources, os.path.join(bk_process_dir, f'{name}.gpkg'),
+                              prefixes=bk_process_region_ID_prefix)
+            for name, sources in {'classified_raw': regions_classified_raw,
+                                  'classified_smooth_1': regions_classified_smooth_1,
+                                  'classified_smooth_2': regions_classified_smooth_2}.items():
+                add_merge_job('mosaic', sources, os.path.join(bk_process_dir, f'{name}.tif'), nodata=0,
+                              create_options=[o for o in parameters['gdal_create_options'].split('|') if o],
+                              output_type=gdal.GDT_Int32)
+        # per-region DG layers and hdom/VHM difference rasters (each masked to its own perimeter): into
+        # result_dir/dg_layers and bk_process/diff_hdom_vhm.tif, where the following tools and TBkCreateProject expect them
+        for dg_file in DG_LAYER_FILES if has_regions else []:
+            add_merge_job('mosaic', [os.path.join(r, 'dg_layers_perimeter', dg_file) for r in region_root_dirs],
+                          os.path.join(dg_dir, dg_file), nodata=DG_NODATA)
+        if parameters.get('calc_hdom_diff', True) and regions_diff_hdom_vhm:
+            add_merge_job('mosaic', regions_diff_hdom_vhm, os.path.join(bk_process_dir, "diff_hdom_vhm.tif"),
+                          nodata=DIFF_NODATA)
+        if merge_jobs:
+            wf_log(f"-> merge region results ({len(merge_jobs)} outputs)")
+            step_start = time.time()
+            if not _run_merges(merge_jobs, bk_process_dir, n_workers, context, feedback, wf_log, processing_step):
+                return {}
+            wf_log(f"<- merge region results done ({str(timedelta(seconds=round(time.time() - step_start)))})")
         processing_step = processing_step + 1
         feedback.setCurrentStep(processing_step)
-        if feedback.isCanceled():
-            return {}
-        dg_dir = self._get_dg_output_dir(result_dir)
-        for dg_file in DG_LAYER_FILES if has_regions else []:
-            dg_mosaic = os.path.join(dg_dir, dg_file)
-            if overwrite or not _step_output_done(dg_mosaic):
-                wf_log(f"-> mosaic {dg_file}")
-                step_start = time.time()
-                _mosaic_dg_layer([os.path.join(r, 'dg_layers_perimeter', dg_file) for r in region_root_dirs],
-                                 dg_mosaic, bk_process_dir)
-                _mark_step_output_done(dg_mosaic, feedback)
-                wf_log(f"<- mosaic {dg_file} done ({str(timedelta(seconds=round(time.time() - step_start)))})")
-
-        # --- Mosaic the per-region hdom/VHM difference rasters (bk_process/diff_hdom_vhm.tif, where
-        # TBkCreateProject expects it)
-        diff_mosaic = os.path.join(bk_process_dir, "diff_hdom_vhm.tif")
-        if parameters.get('calc_hdom_diff', True) and regions_diff_hdom_vhm and (overwrite or not _step_output_done(diff_mosaic)):
-            wf_log("-> mosaic diff_hdom_vhm.tif")
-            step_start = time.time()
-            _mosaic_dg_layer(regions_diff_hdom_vhm, diff_mosaic, bk_process_dir, nodata=DIFF_NODATA)
-            _mark_step_output_done(diff_mosaic, feedback)
-            wf_log(f"<- mosaic diff_hdom_vhm.tif done ({str(timedelta(seconds=round(time.time() - step_start)))})")
 
         # --- VHM 10m label points of all regions as one layer (bk_process/VHM_10m_points.vrt, where
         # TBkCreateProject expects it)
@@ -697,7 +635,8 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
 
 
         # --- run remaining algorithms (skip if output exists and overwrite = False)
-        attribution_algs_and_outputs = [
+        # (with regions, the attributes were appended per region, see _process_region)
+        attribution_algs_and_outputs = [] if has_regions else [
             (TBkAppendStandAttributesAlgorithm(), parameters['stands_dg_nh_vegZone']),
             # TBkCreateProject runs after finalize (below), so it can copy the stand map's metadata
             # cleanup tool is not included as the region maps are already cleaned up
@@ -819,7 +758,9 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
                         _process_region_local_density(ld_job, context, feedback, wf_log)
                 processing_step = processing_step + len(region_jobs)
                 feedback.setCurrentStep(processing_step)
-                _merge_region_local_densities(ld_jobs, local_density_dir, wf_log)
+                if not _merge_region_local_densities(ld_jobs, local_density_dir, n_workers, context, feedback, wf_log,
+                                                     processing_step):
+                    return {}
                 _mark_step_output_done(local_density_output, feedback)
                 ld_elapsed = str(timedelta(seconds=round(time.time() - ld_start)))
                 wf_log(f"<- local density done ({ld_elapsed})")
@@ -1351,6 +1292,20 @@ def _process_region(job, parameters, context, feedback, log_line):
     else:
         region_log(f"Skipped coniferous proportion, file already exists (overwrite = False)")
 
+    # --- Vegetation zone and forest site per region: each stand only depends on the polygons it touches
+    if not whole_perimeter:
+        parameters_region['input_to_attribute'] = parameters_region['stands_dg_nh']
+        parameters_region['stands_dg_nh_vegZone'] = os.path.join(region_bk_process_dir, "stands_dg_nh_vegZone.gpkg")
+        if overwrite or not _step_output_done(parameters_region['stands_dg_nh_vegZone']):
+            region_step("-> append stand attributes")
+            step_start = time.time()
+            processing.run(TBkAppendStandAttributesAlgorithm(), parameters_region,
+                           context=context, feedback=feedback, is_child_algorithm=True)
+            _mark_step_output_done(parameters_region['stands_dg_nh_vegZone'], feedback)
+            region_step(f"<- append stand attributes done ({str(timedelta(seconds=round(time.time() - step_start)))})")
+        else:
+            region_log(f"Skipped append stand attributes, file already exists (overwrite = False)")
+
     # --- hdom/VHM difference raster per region (on a VRT window of vhm_10m: same grid as the
     # full raster), masked to the region perimeter for the mosaic. The label points go to
     # regions/<R>/base_data_preprocessed instead of a CH-wide cache next to vhm_10m; the window is
@@ -1552,11 +1507,12 @@ def _process_region_local_density(job, context, feedback, log_line):
     step(f"<- local density of region {region_name} done")
 
 
-def _merge_region_local_densities(ld_jobs, local_density_dir, wf_log):
+def _merge_region_local_densities(ld_jobs, local_density_dir, n_workers, context, feedback, wf_log, step_offset):
     """
     Merge the regions' local densities (regions/<R>/local_density/local_densities) into
     local_density_dir: TBk_local_densities.gpkg and TBk_Bestandeskarte_local_densities.gpkg (all
     stands; those of regions without local densities with empty metrics, as in a run on the whole map).
+    Returns False if canceled.
     """
     os.makedirs(local_density_dir, exist_ok=True)
     ld_files, stand_files, stands_without = [], [], []
@@ -1570,16 +1526,94 @@ def _merge_region_local_densities(ld_jobs, local_density_dir, wf_log):
             stands_without.append(os.path.join(ld_root, job['ld_parameters']['tbk_input_file']))
     if not ld_files:
         wf_log("No local densities in any region, nothing to merge")
-        return
+        return True
     # regions with local densities first: the first file sets the fields of the output
-    _merge_gpkg_layers(ld_files, os.path.join(local_density_dir, 'TBk_local_densities.gpkg'))
-    _merge_gpkg_layers(stand_files + stands_without,
-                       os.path.join(local_density_dir, 'TBk_Bestandeskarte_local_densities.gpkg'))
     # TBk styles only in the merged outputs (a layer_styles table in the region files would break the merge)
-    embed_tbk_styles(os.path.join(local_density_dir, 'TBk_local_densities.gpkg'), TBK_LOCAL_DENSITY_STYLES)
-    embed_tbk_styles(os.path.join(local_density_dir, 'TBk_Bestandeskarte_local_densities.gpkg'), TBK_STAND_MAP_STYLES)
+    if not _run_merges([
+            {'task': 'merge', 'kind': 'append', 'sources': ld_files, 'styles': TBK_LOCAL_DENSITY_STYLES,
+             'output': os.path.join(local_density_dir, 'TBk_local_densities.gpkg')},
+            {'task': 'merge', 'kind': 'append', 'sources': stand_files + stands_without, 'styles': TBK_STAND_MAP_STYLES,
+             'output': os.path.join(local_density_dir, 'TBk_Bestandeskarte_local_densities.gpkg')}],
+            local_density_dir, n_workers, context, feedback, wf_log, step_offset):
+        return False
     wf_log(f"Merged local densities of {len(ld_files)} regions"
            + (f" ({len(stands_without)} regions without local densities)" if stands_without else ""))
+    return True
+
+
+MERGE_WORKER_MIN_BYTES = 20 * 2 ** 20
+
+
+def _run_merges(merge_jobs, log_dir, n_workers, context, feedback, wf_log, step_offset):
+    """
+    Run the merges (see _process_merge), with n_workers > 1 in parallel worker processes, except for small ones: starting
+    a worker takes longer. Returns False if canceled.
+    """
+    for job in merge_jobs:
+        job['region_area_m2'] = sum(os.path.getsize(path) for path in job['sources'] if os.path.exists(path))
+    in_workers = [job for job in merge_jobs if n_workers > 1 and job['region_area_m2'] > MERGE_WORKER_MIN_BYTES]
+    if len(in_workers) == 1:
+        in_workers = []
+    for job in merge_jobs:
+        if job in in_workers:
+            continue
+        if feedback.isCanceled():
+            return False
+        step_start = time.time()
+        wf_log(f"-> merge {os.path.basename(job['output'])}")
+        _process_merge(job, context, feedback)
+        wf_log(f"<- merge {os.path.basename(job['output'])} done "
+               f"({str(timedelta(seconds=round(time.time() - step_start)))})")
+    merge_jobs = in_workers
+    if not merge_jobs:
+        return True
+
+    log_root = os.path.join(log_dir, 'merge_logs')
+    for i, job in enumerate(merge_jobs):
+        name = os.path.splitext(os.path.basename(job['output']))[0]
+        # keys of the region jobs used by _run_regions_parallel(): the largest merges (region_area_m2) start first
+        job.update(index=i + 1, total=len(merge_jobs), region_name=name, label=f"Merge {name}",
+                   region_root_dir=os.path.join(log_root, name))
+        os.makedirs(job['region_root_dir'], exist_ok=True)
+    failed = _run_regions_parallel(merge_jobs, {}, n_workers, feedback, wf_log, step_offset=step_offset, progress=False)
+    if failed is None:  # cancelled
+        return False
+    if failed:
+        raise QgsProcessingException(
+            f"{len(failed)} of {len(merge_jobs)} merges failed: {[name for name, _ in failed]}. See the worker logs: "
+            f"{[log_path for _, log_path in failed]}. Run the tool again with the same output folder to resume.")
+    shutil.rmtree(log_root, ignore_errors=True)
+    return True
+
+
+def _process_merge(job, context, feedback):
+    """
+    Merge the results of the regions (job['sources']) into one file (job['output']). Runs in the main process or in a
+    worker (regionwise_worker.py). job['kind']:
+      stands  vector layers with prefixed IDs («TBk postprocess merge stand maps»)
+      append  vector layers as they are, with styles
+      mosaic  rasters
+    """
+    if job['kind'] == 'stands':
+        layers_before = set(context.temporaryLayerStore().mapLayers())
+        processing.run("TBk:TBk postprocess merge stand maps", {
+            'tbk_map_layers': job['sources'],
+            'id_prefix': 2,  # '2' corresponds to the "custom" option
+            'custom_prefix_list': str(job['prefixes']),  # Pass the list as a string
+            'OUTPUT': job['output']
+        }, context=context, feedback=feedback, is_child_algorithm=True)
+        # the region layers would stay in the context with their files open until the end (two files per region and
+        # merge, too many with many regions)
+        release_unused_layers(context, layers_before)
+    elif job['kind'] == 'append':
+        _merge_gpkg_layers(job['sources'], job['output'])
+        embed_tbk_styles(job['output'], job['styles'])
+        return  # marked as done when all outputs of the step are
+    else:
+        os.makedirs(os.path.dirname(job['output']), exist_ok=True)
+        _mosaic_rasters(job['sources'], job['output'], job['tmp_dir'], job['nodata'],
+                        job.get('create_options') or DG_CREATE_OPTIONS, job.get('output_type') or gdal.GDT_Unknown)
+    _mark_step_output_done(job['output'], feedback)
 
 
 def _merge_gpkg_layers(sources, output_path):
@@ -1709,7 +1743,7 @@ def _worker_activity(log_path, heartbeat):
 WORKER_GDAL_CACHE_MB = 128
 
 
-def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, wf_log, step_offset):
+def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, wf_log, step_offset, progress=True):
     """
     Process the regions in up to n_workers parallel worker processes (regionwise_worker.py: headless
     QGIS running _process_region for one region). Largest regions start first. Each worker writes its
@@ -1720,6 +1754,7 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
     Jobs with an estimated memory (job['memory_mb']) only start while the estimates of the running workers and
     of the new one fit into the memory available when starting (90 %, see _available_memory_mb()); a smaller
     job may start before a larger one that does not fit. A job always starts if no worker is running.
+    Also used for the merges of the region results (_run_merges), with progress=False: no progress steps.
     Returns the list of failed regions [(name, log path)], or None if cancelled (workers are killed).
     """
     python = _worker_python()
@@ -1798,7 +1833,7 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
                 running[job['region_name']] = (proc, job, time.time(), log_file, log_path)
                 heartbeats[job['region_name']] = heartbeat
                 activity[job['region_name']] = [_worker_activity(log_path, heartbeat), time.time()]
-                wf_log(f"-> Region {job['region_name']} ({job['index']}/{job['total']}) started "
+                wf_log(f"-> {job.get('label') or 'Region ' + job['region_name']} ({job['index']}/{job['total']}) started "
                        f"(worker pid {proc.pid}, log {log_path}"
                        + (f", attempt {attempts[job['region_name']]}" if attempts[job['region_name']] > 1 else "")
                        + ")")
@@ -1833,18 +1868,21 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
                     del running[name]
                     shutil.rmtree(os.path.join(temp_root, str(job['index'])), ignore_errors=True)
                 region_elapsed = str(timedelta(seconds=round(time.time() - start)))
+                label = job.get('label') or f"Region {name}"
                 if returncode == 0:
                     n_done += 1
-                    wf_log(f"<- Region {name} done ({n_done + len(failed)}/{len(region_jobs)} finished) — "
+                    wf_log(f"<- {label} done ({n_done + len(failed)}/{len(region_jobs)} finished) — "
                            f"region: {region_elapsed}, workers total: "
                            f"{str(timedelta(seconds=round(time.time() - start_time)))}")
                 else:
                     failed.append((name, log_path))
                     with open(log_path, encoding='utf-8', errors='replace') as f:
                         tail = ''.join(f.readlines()[-30:])
-                    feedback.reportError(f"Region {name} FAILED (worker exit code {returncode}, after "
+                    feedback.reportError(f"{label} FAILED (worker exit code {returncode}, after "
                                          f"{region_elapsed}), log: {log_path}\n{tail}", fatalError=False)
-                    wf_log(f"<- Region {name} FAILED ({n_done + len(failed)}/{len(region_jobs)} finished)")
+                    wf_log(f"<- {label} FAILED ({n_done + len(failed)}/{len(region_jobs)} finished)")
+                if not progress:
+                    continue
                 feedback.setCurrentStep(step_offset + n_done + len(failed))
                 feedback.setProgressText(f"Regions finished: {n_done + len(failed)} / {len(region_jobs)}"
                                          + (f" ({len(failed)} failed)" if failed else ""))
@@ -1987,21 +2025,21 @@ def _write_label_points_vrt(region_points, output_path):
         f.write('\n'.join(lines) + '\n')
 
 
-def _mosaic_dg_layer(region_dg_files, output_path, tmp_dir, nodata=DG_NODATA):
+def _mosaic_rasters(region_files, output_path, tmp_dir, nodata, create_options, output_type):
     """
-    Mosaic per-region rasters (masked to their perimeters, all on the same grid, e.g. the DG
-    layers on the vhm_150cm grid) into one tiled, compressed GeoTIFF.
+    Mosaic per-region rasters (all on the same grid, e.g. the DG layers on the vhm_150cm grid) into one compressed
+    GeoTIFF. Where regions overlap (classified rasters: buffered perimeters), the last one counts.
     """
     vrt_path = os.path.join(tmp_dir, os.path.splitext(os.path.basename(output_path))[0] + "_mosaic.vrt")
-    vrt = gdal.BuildVRT(vrt_path, region_dg_files, srcNodata=nodata, VRTNodata=nodata)
+    vrt = gdal.BuildVRT(vrt_path, region_files, srcNodata=nodata, VRTNodata=nodata)
     if vrt is None:
-        raise QgsProcessingException(f"Building the DG mosaic {vrt_path} failed")
+        raise QgsProcessingException(f"Building the mosaic {vrt_path} failed")
     vrt = None
     if os.path.exists(output_path):
         gdal.GetDriverByName('GTiff').Delete(output_path)
-    out = gdal.Translate(output_path, vrt_path, format='GTiff', creationOptions=DG_CREATE_OPTIONS)
+    out = gdal.Translate(output_path, vrt_path, format='GTiff', creationOptions=create_options, outputType=output_type)
     if out is None:
-        raise QgsProcessingException(f"Writing the DG mosaic {output_path} failed")
+        raise QgsProcessingException(f"Writing the mosaic {output_path} failed")
     out = None
     os.remove(vrt_path)
 

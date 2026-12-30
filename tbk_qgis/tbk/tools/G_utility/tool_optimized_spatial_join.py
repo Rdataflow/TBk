@@ -32,6 +32,9 @@ __revision__ = '$Format:%H$'
 
 from qgis.PyQt.QtCore import QCoreApplication
 from qgis.core import (
+    QgsFeatureRequest,
+    QgsFeatureSource,
+    QgsRectangle,
     QgsProcessing,
     QgsProcessingAlgorithm,
     QgsProcessingParameterVectorLayer,
@@ -232,8 +235,15 @@ class OptimizedSpatialJoin(TBkProcessingAlgorithmToolG):
             feedback.pushInfo("skip Step 3 (Fix geometries disabled)")
 
         # --- STEP 4: bounding-box clip (optional)
+        # Not needed if layer B has a spatial index and is used as it is: the join then only loads the polygons near each
+        # group of polygons of A. The clip copies all of B within the extent of A to memory (several GB for the whole of CH)
         feedback.setCurrentStep(3)
-        if do_clip:
+        use_index = not (do_singlepart or do_fixgeom) and \
+            layer_B.hasSpatialIndex() == QgsFeatureSource.SpatialIndexPresence.SpatialIndexPresent and \
+            layer_B.crs() == layer_A.crs()
+        if use_index:
+            feedback.pushInfo("skip Step 4 (layer B has a spatial index)")
+        elif do_clip:
             feedback.pushInfo("Clipping attribute layer B to bounding box of A…")
             res_box = processing.run(
                 "native:polygonfromlayerextent",
@@ -254,12 +264,15 @@ class OptimizedSpatialJoin(TBkProcessingAlgorithmToolG):
 
         # --- STEP 5: ensure spatial index on B
         feedback.setCurrentStep(4)
-        res = processing.run(
-            "native:createspatialindex",
-            {"INPUT": prepared_B},
-            context=context, feedback=feedback, is_child_algorithm=True
-        )
-        indexed_B = res["OUTPUT"]
+        if use_index:
+            indexed_B = layer_B
+        else:
+            res = processing.run(
+                "native:createspatialindex",
+                {"INPUT": prepared_B},
+                context=context, feedback=feedback, is_child_algorithm=True
+            )
+            indexed_B = res["OUTPUT"]
         _tick("Step 5 (Index B)")
 
         # -----------------------------------------
@@ -300,18 +313,54 @@ class OptimizedSpatialJoin(TBkProcessingAlgorithmToolG):
         if sink is None:
             raise QgsProcessingException(self.invalidSinkError(parameters, self.P_OUTPUT))
 
+        # polygons of A in groups by the grid cell of their center: only the polygons of B near a group are in memory
+        groups = {}
+        for f in layer_a.getFeatures(QgsFeatureRequest().setNoAttributes()):
+            if f.hasGeometry():
+                center = f.geometry().boundingBox().center()
+                groups.setdefault((int(center.x() // self.CELL_SIZE), int(center.y() // self.CELL_SIZE)), []).append(f.id())
+        joined = {}
+        for cell in sorted(groups):
+            if feedback.isCanceled():
+                break
+            joined.update(self._join_group(layer_a, groups[cell], layer_b, join_index))
+
+        no_match = [None] * len(join_index)
+        for f in layer_a.getFeatures():
+            f.setAttributes(f.attributes() + joined.get(f.id(), no_match))
+            sink.addFeature(f, QgsFeatureSink.FastInsert)
+        if not sink.flushBuffer():
+            raise QgsProcessingException(f"Writing the output failed: {sink.lastError()}")
+        del sink  # closes the output
+        return dest_id
+
+    CELL_SIZE = 10000  # [m]
+
+    @staticmethod
+    def _join_group(layer_a, fids, layer_b, join_index):
+        """{id: joined attributes} for the polygons fids of A, see _join_largest_overlap()."""
+        polygons = {f.id(): f.geometry() for f in layer_a.getFeatures(
+            QgsFeatureRequest().setFilterFids(fids).setNoAttributes())}
+        extent = QgsRectangle()
+        for geom in polygons.values():
+            extent.combineExtentWith(geom.boundingBox())
+
         # polygons of B: prepared for the intersection test, and cut into small parts for the overlay
         attributes, geometries, engines = {}, {}, {}
         index, part_index, parts = QgsSpatialIndex(), QgsSpatialIndex(), []
-        for f in layer_b.getFeatures():
+        for f in layer_b.getFeatures(QgsFeatureRequest().setFilterRect(extent)):
             if not f.hasGeometry():
                 continue
             attributes[f.id()] = [f.attributes()[idx] for idx in join_index]
             geometries[f.id()] = f.geometry()
-            engines[f.id()] = QgsGeometry.createGeometryEngine(geometries[f.id()].constGet())
-            engines[f.id()].prepareGeometry()
             index.addFeature(f)
         subdivided = set()
+
+        def engine(fid):
+            if fid not in engines:
+                engines[fid] = QgsGeometry.createGeometryEngine(geometries[fid].constGet())
+                engines[fid].prepareGeometry()
+            return engines[fid]
 
         def overlap(geom, fid):
             if fid not in subdivided:
@@ -326,25 +375,14 @@ class OptimizedSpatialJoin(TBkProcessingAlgorithmToolG):
                     total += common.area() if common else 0
             return total
 
-        no_match = [None] * len(join_index)
-        for n, f in enumerate(layer_a.getFeatures()):
-            if n % 2000 == 0 and feedback.isCanceled():
-                break
-            joined = no_match
-            if f.hasGeometry():
-                geom = f.geometry()
-                hits = [fid for fid in index.intersects(geom.boundingBox())
-                        if engines[fid].intersects(geom.constGet())]
-                if len({tuple(attributes[fid]) for fid in hits}) == 1:
-                    joined = attributes[hits[0]]
-                elif hits:
-                    joined = attributes[max(hits, key=lambda fid: overlap(geom, fid))]
-            f.setAttributes(f.attributes() + joined)
-            sink.addFeature(f, QgsFeatureSink.FastInsert)
-        if not sink.flushBuffer():
-            raise QgsProcessingException(f"Writing the output failed: {sink.lastError()}")
-        del sink  # closes the output
-        return dest_id
+        joined = {}
+        for a_id, geom in polygons.items():
+            hits = [fid for fid in index.intersects(geom.boundingBox()) if engine(fid).intersects(geom.constGet())]
+            if len({tuple(attributes[fid]) for fid in hits}) == 1:
+                joined[a_id] = attributes[hits[0]]
+            elif hits:
+                joined[a_id] = attributes[max(hits, key=lambda fid: overlap(geom, fid))]
+        return joined
 
     # -----------------------------------------
     # METADATA

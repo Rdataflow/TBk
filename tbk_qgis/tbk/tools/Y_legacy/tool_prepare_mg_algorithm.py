@@ -30,9 +30,6 @@ __revision__ = '$Format:%H$'
 import time
 from datetime import timedelta
 
-from osgeo.gdalnumeric import *
-
-
 from qgis.PyQt.QtCore import QCoreApplication
 import processing
 

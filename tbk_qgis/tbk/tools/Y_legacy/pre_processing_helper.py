@@ -28,7 +28,8 @@
 __revision__ = '$Format:%H$'
 
 from osgeo.gdalconst import *
-from osgeo.gdalnumeric import *
+from osgeo import gdal
+from osgeo.gdal_array import BandWriteArray, CopyDatasetInfo
 import numpy as np
 
 

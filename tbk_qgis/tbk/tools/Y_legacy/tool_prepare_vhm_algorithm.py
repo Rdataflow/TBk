@@ -32,8 +32,6 @@ from datetime import timedelta
 
 import glob
 
-from osgeo.gdalnumeric import *
-
 from qgis.PyQt.QtCore import QCoreApplication
 from qgis.analysis import (
     QgsRasterCalculator,

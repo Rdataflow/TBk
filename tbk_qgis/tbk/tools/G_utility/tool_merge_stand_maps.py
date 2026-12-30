@@ -35,8 +35,8 @@ from qgis.PyQt.QtCore import QMetaType
 # import string # not needed since some code involving chr() replaces string.ascii_uppercase
 
 from qgis.PyQt.QtCore import QCoreApplication
-from qgis.core import QgsProcessingUtils
-import processing
+from qgis.core import NULL, QgsFeature, QgsFeatureSink, QgsField, QgsFields, QgsProcessingException, \
+    QgsProcessingUtils, QgsWkbTypes, edit
 
 from tbk_qgis.tbk.general.tbk_utilities import *
 from tbk_qgis.tbk.tools.G_utility.tbk_qgis_processing_algorithm_toolsG import TBkProcessingAlgorithmToolG
@@ -211,76 +211,108 @@ class TBkPostprocessMergeStandMaps(TBkProcessingAlgorithmToolG):
 
         # --- iterate over each layer and process IDs
         indexes = list(info_tab['index'])
+        layers = [tbk_map_layers[index] for index in indexes]
         prefixes = list(info_tab['prefix'])
-        tbk_map_layers_new = [None] * len(tbk_map_layers)
 
-        fid = 0
-        for i in range(len(tbk_map_layers)):
+        for layer in layers:
             if feedback.isCanceled():
                 return {}
-
-            index = indexes[i]
-            prefix = prefixes[i]
 
             # --- check for ID field, if not present, create it
 
             # Check if the layer is valid
-            if not tbk_map_layers[index].isValid():
+            if not layer.isValid():
                 print("Layer failed to load!")
 
             # Check if the field 'ID' exists
-            if 'ID' not in tbk_map_layers[index].fields().names():
+            if 'ID' not in layer.fields().names():
                 # If 'ID' does not exist, create it from 'fid'
-                with edit(tbk_map_layers[index]):
+                with edit(layer):
                     # Create a new 'ID' field (integer type, adjust the type if needed)
-                    tbk_map_layers[index].addAttribute(QgsField('ID', QMetaType.Type.Int))
+                    layer.addAttribute(QgsField('ID', QMetaType.Type.Int))
 
                     # Assign 'fid' to 'ID' for all features
-                    for fi, feature in enumerate(tbk_map_layers[index].getFeatures()):
+                    for fi, feature in enumerate(layer.getFeatures()):
                         if fi % 2000 == 0 and feedback.isCanceled():
                             break
-                        tbk_map_layers[index].changeAttributeValue(feature.id(), tbk_map_layers[index].fields().indexFromName('ID'), feature.id())
+                        layer.changeAttributeValue(feature.id(), layer.fields().indexFromName('ID'), feature.id())
 
-            # --- add prefixed IDs (also preserve original IDs)
+        # --- fields and geometry type of the merged layer, as in native:mergevectorlayers: the fields of all layers, plus
+        # the prefixed ID and div_id (the original ID is kept as ID_pre_merge)
+        div_id_type = QMetaType.Type.Int if prefix_type == 'numerical' else QMetaType.Type.QString
+        layer_fields = []
+        for layer in layers:
+            fields = QgsFields()
+            for field in layer.fields():
+                field = QgsField(field)
+                if field.name() == 'ID':
+                    field.setName('ID_pre_merge')
+                fields.append(field)
+            fields.append(QgsField('div_id', div_id_type))
+            fields.append(QgsField('ID', QMetaType.Type.QString))
+            layer_fields.append(fields)
+        merged_fields = QgsFields()
+        for fields in layer_fields:
+            for field in fields:
+                existing = merged_fields.lookupField(field.name())
+                if existing < 0:
+                    merged_fields.append(field)
+                elif merged_fields.at(existing).type() not in (field.type(), QMetaType.Type.QString):
+                    # different types: as text
+                    text_fields = QgsFields()
+                    for k in range(merged_fields.count()):
+                        text_fields.append(QgsField(field.name(), QMetaType.Type.QString) if k == existing
+                                           else merged_fields.at(k))
+                    merged_fields = text_fields
 
-            # rename ID --> ID_pre_merge
-            param = {'INPUT': tbk_map_layers[index], 'FIELD': 'ID', 'NEW_NAME': 'ID_pre_merge',
-                     'OUTPUT': 'TEMPORARY_OUTPUT'}
-            algoOutput = processing.run("native:renametablefield", param, context=context, feedback=feedback, is_child_algorithm=True)
-            tbk_map = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
+        geometry_types = {layer.wkbType() for layer in layers}
+        wkb_type = layers[0].wkbType()
+        if len(geometry_types) > 1:
+            if len({layer.geometryType() for layer in layers}) > 1:
+                raise QgsProcessingException("All layers must have the same geometry type (point, line or polygon)")
+            wkb_type = QgsWkbTypes.multiType(wkb_type)
+            if any(QgsWkbTypes.hasZ(t) for t in geometry_types):
+                wkb_type = QgsWkbTypes.addZ(wkb_type)
+            if any(QgsWkbTypes.hasM(t) for t in geometry_types):
+                wkb_type = QgsWkbTypes.addM(wkb_type)
 
-            # add attribute div_id & ID
-            if prefix_type == 'numerical':
-                div_id = QgsField('div_id', QMetaType.Type.Int)
-            else:
-                div_id = QgsField('div_id', QMetaType.Type.QString)
-            ID = QgsField('ID', QMetaType.Type.QString)
-            pr = tbk_map.dataProvider()
-            pr.addAttributes([div_id, ID])
-            tbk_map.updateFields()
-
-            # populate attribute div_id & ID with values
-            # (directly in the memory layer, all at once: much faster than updateFeature() in an edit session)
-            fields = tbk_map.fields()
-            i_fid, i_div_id, i_ID = (fields.lookupField(name) for name in ("fid", "div_id", "ID"))
-            changes = {}
-            for f in tbk_map.getFeatures():
+        # --- merge: each feature goes directly into the output (copies of the layers in memory need several GB for CH)
+        sink, tbk_map_merged = QgsProcessingUtils.createFeatureSink(output, context, merged_fields, wkb_type,
+                                                                    layers[0].crs())
+        if sink is None:
+            raise QgsProcessingException(f"Could not create {output}")
+        fid = 0
+        for layer, prefix, fields in zip(layers, prefixes, layer_fields):
+            target = [merged_fields.lookupField(field.name()) for field in fields]
+            i_fid = fields.lookupField("fid")
+            i_id = fields.lookupField("ID_pre_merge")
+            convert = [merged_fields.at(t) if merged_fields.at(t).type() != field.type() else None
+                       for t, field in zip(target, fields)]
+            same_order = target == list(range(merged_fields.count())) and not any(convert)
+            for n, f in enumerate(layer.getFeatures()):
+                if n % 2000 == 0 and feedback.isCanceled():
+                    return {}
                 fid = fid + 1
-                changes[f.id()] = {i_fid: fid, i_div_id: prefix, i_ID: str(prefix) + '_' + str(f['ID_pre_merge'])}
-            pr.changeAttributeValues(changes)
-
-            # insert manipulated TBk-map into list
-            tbk_map_layers_new[i] = tbk_map
-
-        # --- final merge
-        param = {'LAYERS': tbk_map_layers_new, 'CRS': None, 'OUTPUT': 'TEMPORARY_OUTPUT'}
-        algoOutput = processing.run("native:mergevectorlayers", param, context=context, feedback=feedback, is_child_algorithm=True)
-        tbk_map_merged = algoOutput["OUTPUT"]
-
-        # drop attribute layer & path (add by native:mergevectorlayers)
-        param = {'INPUT': tbk_map_merged, 'COLUMN': ['layer', 'path'], 'OUTPUT': output}
-        algoOutput = processing.run("native:deletecolumn", param, context=context, feedback=feedback, is_child_algorithm=True)
-        tbk_map_merged = algoOutput["OUTPUT"]
+                values = f.attributes()
+                values += [prefix, str(prefix) + '_' + str(values[i_id])]
+                if i_fid >= 0:
+                    values[i_fid] = fid
+                if not same_order:
+                    merged_values = [None] * merged_fields.count()
+                    for t, value, field in zip(target, values, convert):
+                        merged_values[t] = value if field is None or value in (None, NULL) else str(value)
+                    values = merged_values
+                feature = QgsFeature(merged_fields)
+                geom = f.geometry()
+                if wkb_type != layer.wkbType() and not geom.isNull():
+                    geom = geom.coerceToType(wkb_type)[0]
+                feature.setGeometry(geom)
+                feature.setAttributes(values)
+                if not sink.addFeature(feature, QgsFeatureSink.FastInsert):
+                    raise QgsProcessingException(f"Writing {output} failed: {sink.lastError()}")
+        if not sink.flushBuffer():
+            raise QgsProcessingException(f"Writing {output} failed: {sink.lastError()}")
+        del sink  # closes the output
 
         feedback.pushInfo("====================================================================")
         feedback.pushInfo("FINISHED")

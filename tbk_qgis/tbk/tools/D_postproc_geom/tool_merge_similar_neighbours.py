@@ -163,6 +163,8 @@ class TBkMergeSimilarNeighboursAlgorithm(TBkProcessingAlgorithmToolD):
             results = eliminate_small_stands(merge_output, params.stands_merged, min_area_m2,
                                              context=context, feedback=feedback)
 
+        self._remove_tmp_output_folder(tmp_output_folder, params.del_tmp)
+
         # todo: return as featuresink for QGIS to automatically load results
         return {self.OUTPUT_MERGED: results["stands_merged"], }
 

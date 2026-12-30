@@ -253,6 +253,8 @@ class TBkEstimateHdomExistingStandsAlgorithm(TBkProcessingAlgorithmToolE):
                                                      context=context,
                                                      feedback=feedback)
 
+        self._remove_tmp_output_folder(tmp_output_folder, params.del_tmp)
+
         return {self.OUTPUT_STANDS_HDOM: stands_hdom}
 
     def createInstance(self):

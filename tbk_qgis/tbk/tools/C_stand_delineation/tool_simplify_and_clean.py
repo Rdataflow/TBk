@@ -178,6 +178,8 @@ class TBkSimplifyAndCleanAlgorithm(TBkProcessingAlgorithmToolC):
                                params.simplification_tolerance, params.del_tmp,
                                context=context, feedback=feedback)
 
+        self._remove_tmp_output_folder(tmp_output_folder, params.del_tmp)
+
         return {self.OUTPUT_SIMPLIFIED: results["stands_simplified"],
                 self.OUTPUT_STANDS_HIGHEST_TREE: results["stands_highest_tree"], }
 

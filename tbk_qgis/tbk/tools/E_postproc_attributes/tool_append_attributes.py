@@ -220,6 +220,7 @@ class TBkAppendStandAttributesAlgorithm(TBkProcessingAlgorithmToolE):
 
         output_path = params.stands_dg_nh_vegZone
         copy_vector_file(stands_file_join, output_path, context, feedback)
+        self._remove_tmp_output_folder(tmp_output_folder, getattr(params, 'del_tmp', True))
         log.debug("DONE!")
         log.debug(f"Output: {output_path}")
         return {self.OUTPUT_ATTRIBUTED: output_path}

@@ -7,6 +7,7 @@
 
 import logging
 import os
+import shutil
 import sys
 from datetime import datetime
 from types import SimpleNamespace
@@ -217,6 +218,16 @@ class TBkProcessingAlgorithm(QgsProcessingAlgorithm):
         """
         tmp_output_path = os.path.join(working_root, "tmp")
         return tmp_output_path
+
+    @staticmethod
+    def _remove_tmp_output_folder(tmp_output_folder, del_tmp=True):
+        """
+        Remove the temporary output folder with all files, when the tool has finished and nothing in it is needed any more
+        (del_tmp = False keeps it)
+        """
+        if del_tmp:
+            # (a file still open on Windows stays there and does not fail the run)
+            shutil.rmtree(tmp_output_folder, ignore_errors=True)
 
     def _configure_logging(self, output_folder_path, logfile_name, context=None):
         """

@@ -261,6 +261,7 @@ class TBkStandDelineationAlgorithm(TBkProcessingAlgorithmToolC):
 
         results = self.run_stand_delineation(**params_args)
 
+        self._remove_tmp_output_folder(self._get_tmp_output_path(working_root), params.del_tmp)
         log.debug(f"Results: {results}")
         self._log_milestone(feedback, log, "Finished stand delineation")
 

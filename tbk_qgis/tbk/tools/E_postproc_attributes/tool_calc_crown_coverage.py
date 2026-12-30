@@ -153,6 +153,8 @@ class TBkCalculateCrownCoverageAlgorithm(TBkProcessingAlgorithmToolE):
                                context=context, feedback=feedback,
                                skip_empty_areas=bool(parameters.get('dg_skip_empty_areas')))  # set by Generate BK
 
+        self._remove_tmp_output_folder(tmp_output_folder, params.del_tmp)
+
         return {self.OUTPUT_STANDS_DG: results["stands_dg"],
                 self.OUTPUT_DG_LAYER_MAIN: results["dg_layer_main"],
                 self.OUTPUT_DG_LAYER_KS: results["dg_layer_ks"],

@@ -367,7 +367,10 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
 
         log.info(f"Sorting with region attribute")
         # create list and sort after attribute region
-        features = list(perimeter_layer.getFeatures()) if has_regions else []
+        # (without geometries: those of all regions need several times the size of the perimeter file, and would stay in
+        # memory next to the workers until the end of the run)
+        features = list(perimeter_layer.getFeatures(QgsFeatureRequest().setFlags(QgsFeatureRequest.NoGeometry))) \
+            if has_regions else []
         features_sorted = sorted(features, key=lambda f: f[fieldname_region])
 
         # initialize feedback
@@ -386,6 +389,30 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         # with n_workers > 1, in parallel worker processes (see _run_regions_parallel)
         n_workers = max(1, int(parameters.get('n_workers', 1) or 1))
         region_jobs = []
+
+        # perimeter files, one region after the other in the order of the layer
+        region_areas = {}
+        for feature in perimeter_layer.getFeatures() if has_regions else []:
+            region_name = feature[fieldname_region]
+            region_geom = feature.geometry()
+            if not region_geom.isGeosValid():
+                region_geom = region_geom.makeValid()
+            region_areas[region_name] = region_geom.area()
+            region_base_data_dir = os.path.join(regions_dir, str(region_name), 'base_data_preprocessed')
+            os.makedirs(region_base_data_dir, exist_ok=True)
+            output_vector = os.path.join(region_base_data_dir, f'perimeter_{region_name}.gpkg')
+            if overwrite or not _step_output_done(output_vector):
+                # Delete existing file
+                if os.path.exists(output_vector):
+                    os.remove(output_vector)
+
+                _write_single_feature_gpkg(perimeter_layer, region_geom, feature.attributes(),
+                                           "perimeter", output_vector)
+                _mark_step_output_done(output_vector, feedback)
+                print(f"Successfully saved perimeter {region_name} to {output_vector}")
+        feature = region_geom = None
+        release_unused_layers(None, ())
+
         for i, feature in enumerate(features_sorted, start=1):  # perimeter_layer.getFeatures():
             # --- Create folders for current feature
             region_name = feature[fieldname_region]  # Adjust attribute name if different
@@ -393,10 +420,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
             # small-region fast path (GitHub issue: TBk regionwise for Kanton Glarus): regions
             # below thresh_small_region skip the full delineation chain entirely and are
             # attributed as a single stand = the region perimeter itself (see _process_region)
-            region_geom = feature.geometry()
-            if not region_geom.isGeosValid():
-                region_geom = region_geom.makeValid()
-            region_area_m2 = region_geom.area()
+            region_area_m2 = region_areas[region_name]
             is_small_region = parameters.get('simplify_small_regions') and region_area_m2 < parameters['thresh_small_region']
 
             region_root_dir = os.path.join(regions_dir, str(region_name))
@@ -408,17 +432,6 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
             # Construct the output path for the vector files (GeoPackage)
             output_vector = os.path.join(region_base_data_dir, f'perimeter_{region_name}.gpkg')
             perimeter_buffered = os.path.join(region_base_data_dir, f'perimeter_{region_name}_buffered.gpkg')
-
-            # --- Create perimeter feature layer
-            if overwrite or not _step_output_done(output_vector):
-                # Delete existing file
-                if os.path.exists(output_vector):
-                    os.remove(output_vector)
-
-                _write_single_feature_gpkg(perimeter_layer, region_geom, feature.attributes(),
-                                            "perimeter", output_vector)
-                _mark_step_output_done(output_vector, feedback)
-                print(f"Successfully saved perimeter {region_name} to {output_vector}")
 
             region_jobs.append({
                 'index': i, 'total': len(features_sorted), 'region_name': str(region_name),
@@ -462,6 +475,10 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
                 'region_root_dir': result_dir, 'is_small_region': False, 'overwrite': overwrite,
                 'vhm_10m_src': params.vhm_10m,
             })
+
+        # The perimeter is not needed any more: close it and give back its memory
+        perimeter_layer = features = feature = None
+        release_unused_layers(None, ())
 
         # --- Process the regions
         if n_workers > 1 and len(region_jobs) > 1:

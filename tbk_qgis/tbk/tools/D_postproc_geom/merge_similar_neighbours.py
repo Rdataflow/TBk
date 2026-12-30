@@ -223,10 +223,11 @@ def merge_similar_neighbours(shape_in_path, shape_out_path, min_area_m2, min_hdo
                  'FIELD_PRECISION': 0, 'FORMULA': '1', 'OUTPUT': 'TEMPORARY_OUTPUT'}
         l[0] = processing.run("native:fieldcalculator", param, context=context, feedback=feedback, is_child_algorithm=True)["OUTPUT"]
 
-        fid_merged = sum(l_fid_merged, [])
-        exp = '"fid" NOT IN (' + ', '.join(map(str, fid_merged)) + ')'
-        param = {'INPUT': layer, 'EXPRESSION': exp, 'OUTPUT': 'TEMPORARY_OUTPUT'}
-        not_dissolved = processing.run("native:extractbyexpression", param, context=context, feedback=feedback, is_child_algorithm=True)["OUTPUT"]
+        # (an expression with "fid" NOT IN (...) compares every stand with the whole list: quadratic run time)
+        fid_merged = {fid for fids in l_fid_merged for fid in fids}
+        not_dissolved = QgsMemoryProviderUtils.createMemoryLayer("not_dissolved", layer.fields(), layer.wkbType(),
+                                                                 layer.crs())
+        not_dissolved.dataProvider().addFeatures([f for f in layer.getFeatures() if f["fid"] not in fid_merged])
 
         param = {'INPUT': not_dissolved, 'FIELD_NAME': 'merged', 'FIELD_TYPE': 1, 'FIELD_LENGTH': 0,
                  'FIELD_PRECISION': 0, 'FORMULA': '0', 'OUTPUT': 'TEMPORARY_OUTPUT'}

@@ -6,6 +6,7 @@ import traceback
 from collections import ChainMap
 from osgeo import ogr, gdal
 
+from qgis.PyQt.QtGui import QTransform
 from qgis.PyQt.QtWidgets import QApplication
 from qgis._core import QgsProcessingFeatureSourceDefinition, QgsFeatureRequest, QgsVectorLayer, QgsVectorFileWriter, \
     QgsFeature, QgsProject, QgsProcessingException, QgsProcessingParameterBoolean, \
@@ -1846,59 +1847,74 @@ def _mask_dg_layers_to_perimeter(dg_dir, perimeter_gpkg, out_dir):
     """
     os.makedirs(out_dir, exist_ok=True)
     # all DG layers of a region have the same grid: one mask for all
-    mask = _perimeter_mask(os.path.join(dg_dir, DG_LAYER_FILES[0]), perimeter_gpkg)
-    for dg_file in DG_LAYER_FILES:
-        _mask_raster_to_perimeter(os.path.join(dg_dir, dg_file), perimeter_gpkg, os.path.join(out_dir, dg_file),
-                                  DG_NODATA, gdal.GDT_Byte, mask)
+    _mask_rasters_to_perimeter([(os.path.join(dg_dir, dg_file), os.path.join(out_dir, dg_file))
+                                for dg_file in DG_LAYER_FILES], perimeter_gpkg, DG_NODATA, gdal.GDT_Byte)
 
 
-def _perimeter_mask(src, perimeter_gpkg):
-    """
-    In-memory raster on the grid of src: 1 where the pixel center lies inside the perimeter, else 0.
-    """
-    ds = gdal.Open(src)
-    gt, xsize, ysize = ds.GetGeoTransform(), ds.RasterXSize, ds.RasterYSize
-    bounds = (gt[0], gt[3] + ysize * gt[5], gt[0] + xsize * gt[1], gt[3])
-    ones = gdal.GetDriverByName('MEM').Create('', xsize, ysize, 1, gdal.GDT_Byte)
-    ones.SetGeoTransform(gt)
-    ones.SetProjection(ds.GetProjection())
-    ones.GetRasterBand(1).Fill(1)
-    mask = gdal.Warp('', ones, format='MEM', cutlineDSName=perimeter_gpkg, cutlineLayer='perimeter',
-                     outputBounds=bounds, xRes=gt[1], yRes=abs(gt[5]), dstNodata=0)
-    if mask is None:
-        raise QgsProcessingException(f"Rasterizing {perimeter_gpkg} failed")
-    return mask
+def _mask_raster_to_perimeter(src, perimeter_gpkg, dst, nodata, output_type):
+    """Same as _mask_rasters_to_perimeter() for one raster."""
+    _mask_rasters_to_perimeter([(src, dst)], perimeter_gpkg, nodata, output_type)
 
 
-def _mask_raster_to_perimeter(src, perimeter_gpkg, dst, nodata, output_type, mask=None, block_rows=1024):
+def _mask_rasters_to_perimeter(files, perimeter_gpkg, nodata, output_type, block_rows=1024):
     """
-    Copy src to dst, keeping only pixels whose center lies inside the (unbuffered) region
-    perimeter; all others (and NoData of src) become nodata. Same grid as src.
-    mask: result of _perimeter_mask() for the grid of src, if there is one already
+    Copy each src to dst (files: list of (src, dst), all on the same grid), keeping only pixels whose center lies inside the
+    (unbuffered) region perimeter; all others (and NoData of src) become nodata. Same grid as src.
+    The perimeter is rasterized block by block: gdalwarp with a cutline needs two bytes per pixel of the whole raster and
+    goes through all vertices of the perimeter again for each of its chunks.
     """
-    mask = mask or _perimeter_mask(src, perimeter_gpkg)
-    ds = gdal.Open(src)
-    band = ds.GetRasterBand(1)
-    src_nodata = band.GetNoDataValue()
-    if os.path.exists(dst):
-        gdal.GetDriverByName('GTiff').Delete(dst)
-    # fast compression: these files are only read once, for the mosaic
-    out = gdal.GetDriverByName('GTiff').Create(dst, ds.RasterXSize, ds.RasterYSize, 1, output_type,
-                                               DG_CREATE_OPTIONS + ['ZLEVEL=1'])
-    if out is None:
-        raise QgsProcessingException(f"Masking {src} to {perimeter_gpkg} failed")
-    out.SetGeoTransform(ds.GetGeoTransform())
-    out.SetProjection(ds.GetProjection())
-    out.GetRasterBand(1).SetNoDataValue(nodata)
-    for row in range(0, ds.RasterYSize, block_rows):
-        rows = min(block_rows, ds.RasterYSize - row)
-        data = band.ReadAsArray(0, row, ds.RasterXSize, rows)
-        outside = mask.GetRasterBand(1).ReadAsArray(0, row, ds.RasterXSize, rows) == 0
-        if src_nodata is not None:
-            outside |= data == src_nodata
-        data[outside] = nodata
-        out.GetRasterBand(1).WriteArray(data, 0, row)
-    out = None
+    sources, outputs = [], []
+    for src, dst in files:
+        ds = gdal.Open(src)
+        if os.path.exists(dst):
+            gdal.GetDriverByName('GTiff').Delete(dst)
+        # fast compression: these files are only read once, for the mosaic
+        out = gdal.GetDriverByName('GTiff').Create(dst, ds.RasterXSize, ds.RasterYSize, 1, output_type,
+                                                   DG_CREATE_OPTIONS + ['ZLEVEL=1'])
+        if out is None:
+            raise QgsProcessingException(f"Masking {src} to {perimeter_gpkg} failed")
+        out.SetGeoTransform(ds.GetGeoTransform())
+        out.SetProjection(ds.GetProjection())
+        out.GetRasterBand(1).SetNoDataValue(nodata)
+        sources.append(ds)
+        outputs.append(out)
+    grid = sources[0]
+    gt, xsize, ysize = grid.GetGeoTransform(), grid.RasterXSize, grid.RasterYSize
+
+    # single polygons in memory: each block only rasterizes those that touch it. In pixel coordinates like the cutline of
+    # gdalwarp, which decides about pixel centers exactly on the perimeter in the same way.
+    inverse = gdal.InvGeoTransform(gt)
+    to_pixels = QTransform(inverse[1], inverse[4], inverse[2], inverse[5], inverse[0], inverse[3])
+    polygons_ds = (ogr.GetDriverByName('MEM') or ogr.GetDriverByName('Memory')).CreateDataSource('')
+    polygons = polygons_ds.CreateLayer('polygons', None, ogr.wkbPolygon)
+    perimeter_layer = QgsVectorLayer(f"{perimeter_gpkg}|layername=perimeter", "perimeter", "ogr")
+    if not perimeter_layer.isValid():
+        raise QgsProcessingException(f"Invalid region perimeter: {perimeter_gpkg}")
+    for f in perimeter_layer.getFeatures():
+        geom = f.geometry()
+        geom.transform(to_pixels)
+        for part in geom.asGeometryCollection():
+            if part.type() == QgsWkbTypes.PolygonGeometry:
+                out_feature = ogr.Feature(polygons.GetLayerDefn())
+                out_feature.SetGeometry(ogr.CreateGeometryFromWkb(part.asWkb().data()))
+                polygons.CreateFeature(out_feature)
+
+    for row in range(0, ysize, block_rows):
+        rows = min(block_rows, ysize - row)
+        mask = gdal.GetDriverByName('MEM').Create('', xsize, rows, 1, gdal.GDT_Byte)
+        mask.SetGeoTransform((0, 1, 0, row, 0, 1))
+        polygons.SetSpatialFilterRect(0, row, xsize, row + rows)
+        gdal.RasterizeLayer(mask, [1], polygons, burn_values=[1])
+        outside_perimeter = mask.ReadAsArray() == 0
+        for ds, out in zip(sources, outputs):
+            band = ds.GetRasterBand(1)
+            data = band.ReadAsArray(0, row, xsize, rows)
+            if band.GetNoDataValue() is not None:
+                data[data == band.GetNoDataValue()] = nodata
+            data[outside_perimeter] = nodata
+            out.GetRasterBand(1).WriteArray(data, 0, row)
+    outputs.clear()
+    polygons = polygons_ds = None
 
 
 # VHM 10m label points of a region (TBkPostprocessHdomDiff names them after its VHM), in base_data_preprocessed

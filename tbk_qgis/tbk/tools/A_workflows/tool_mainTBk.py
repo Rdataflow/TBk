@@ -1518,19 +1518,14 @@ def _process_region_local_density(job, context, feedback, log_line):
     buffer = _local_density_window_buffer(ld_parameters)
     step(f"-> DG window ({n_stands} stands, buffer {buffer} m)")
     for dg_file in DG_LAYER_FILES:
+        # a VRT named like the DG layer (GDAL recognizes it by its content): no copy of the pixels
         window = raster_window_vrt(os.path.join(job['dg_dir'], dg_file), (xmin, ymin, xmax, ymax),
-                                   os.path.join(ld_root, os.path.splitext(dg_file)[0] + '_window.vrt'),
-                                   buffer=buffer, origin_step=1.0)
+                                   os.path.join(ld_root, 'dg_layers', dg_file), buffer=buffer, origin_step=1.0)
         if window is None:
             raise QgsProcessingException(f"The stands of region {region_name} do not overlap "
                                          f"{os.path.join(job['dg_dir'], dg_file)}")
-        out = gdal.Translate(os.path.join(ld_root, 'dg_layers', dg_file), window, format='GTiff',
-                             creationOptions=DG_CREATE_OPTIONS)
-        if out is None:
-            raise QgsProcessingException(f"Writing the DG window {dg_file} of region {region_name} failed")
-        out = None
-        if window != os.path.join(job['dg_dir'], dg_file):
-            os.remove(window)
+        if window == os.path.join(job['dg_dir'], dg_file):  # the whole mosaic
+            gdal.Translate(os.path.join(ld_root, 'dg_layers', dg_file), window, format='VRT')
 
     # --- local densities (tool unchanged)
     step("-> TBk postprocess local density")

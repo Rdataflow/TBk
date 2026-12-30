@@ -20,6 +20,9 @@ from tbk_qgis.tbk.general.polygon_pixels import NumberedPolygons, PointInPolygon
 
 
 
+# rows of a block that are computed at once: arrays of 1024 columns and some bytes per pixel then fit into the L2 cache
+STRIP_ROWS = 64
+
 # classified raster of density_class_raster(): numpy array (one bit per density class) and its GDAL geotransform
 ClassRaster = namedtuple('ClassRaster', ['array', 'geotransform'])
 
@@ -82,16 +85,59 @@ def density_class_raster(dg_path, den_classes, feedback=None, block=1024):
                 cells = np.pad(np.where(valid, data + np.int32(base), 0).astype(np.int32, copy=False),
                                (around[0], (around[1][0] + 1, around[1][1])))
                 np.cumsum(cells, axis=1, out=cells)
-                total = np.zeros((rows, cols), dtype=np.int32)
-                for i, w in enumerate(widths):
-                    line = cells[margin - half + i:margin - half + i + rows]
-                    total += line[:, margin + 1 + w:margin + 1 + w + cols]
-                    total -= line[:, margin - w:margin - w + cols]
-                classes |= table[total]
+                # in strips that fit into the cache of a processor core: total is read and written once per row of the
+                # window, and the memory bus is shared by all worker processes
+                for top in range(0, rows, STRIP_ROWS):
+                    height = min(STRIP_ROWS, rows - top)
+                    total = np.zeros((height, cols), dtype=np.int32)
+                    for i, w in enumerate(widths):
+                        line = cells[margin - half + i + top:margin - half + i + top + height]
+                        total += line[:, margin + 1 + w:margin + 1 + w + cols]
+                        total -= line[:, margin - w:margin - w + cols]
+                    classes[top:top + height] |= table[total]
             classes[~inside] = 0
         if feedback is not None:
             feedback.setProgress(20 * (row + rows) / ysize)
     return ClassRaster(out, ds.GetGeoTransform())
+
+
+def connected_windows(values, tile=32):
+    """
+    Windows (row, column, array) of the raster values which together hold all its pixels > 0, without cutting a group of
+    connected pixels: gdal.Polygonize() needs the same time for an empty pixel as for any other, and 70 to 90 % of
+    the extent of a region are empty. Tiles with pixels are grouped with their neighbours, one window per group.
+    """
+    ysize, xsize = values.shape
+    starts = np.arange(0, xsize, tile)
+    used = np.array([np.logical_or.reduceat(values[row:row + tile].any(axis=0), starts)
+                     for row in range(0, ysize, tile)])
+    groups = np.zeros(used.shape, dtype=np.int32)
+    windows = []
+    for first in zip(*(i.tolist() for i in np.nonzero(used))):
+        if groups[first]:
+            continue
+        groups[first] = number = len(windows) + 1
+        members, i = [first], 0
+        while i < len(members):
+            r, c = members[i]
+            i += 1
+            for neighbour in ((r + dr, c + dc) for dr in (-1, 0, 1) for dc in (-1, 0, 1)):
+                if 0 <= neighbour[0] < used.shape[0] and 0 <= neighbour[1] < used.shape[1] \
+                        and used[neighbour] and not groups[neighbour]:
+                    groups[neighbour] = number
+                    members.append(neighbour)
+        rows, cols = zip(*members)
+        windows.append((min(rows), max(rows) + 1, min(cols), max(cols) + 1))
+    if sum((r1 - r0) * (c1 - c0) for r0, r1, c0, c1 in windows) > 0.8 * used.size:  # little to gain
+        yield 0, 0, values
+        return
+    for number, (r0, r1, c0, c1) in enumerate(windows, 1):
+        part = values[r0 * tile:r1 * tile, c0 * tile:c1 * tile]
+        others = (groups[r0:r1, c0:c1] != number) & used[r0:r1, c0:c1]
+        part = part.copy()
+        for r, c in zip(*(i.tolist() for i in np.nonzero(others))):  # tiles of other groups
+            part[r * tile:(r + 1) * tile, c * tile:(c + 1) * tile] = 0
+        yield r0 * tile, c0 * tile, part
 
 
 def polygonize_density_classes(class_raster, den_classes, min_area, crs, feedback=None, log=None):
@@ -139,13 +185,16 @@ def polygonize_density_classes(class_raster, den_classes, min_area, crs, feedbac
                 values[row:row + 256][(part >> bits.dtype.type(i)) & 1 == 1] = value
         if not values.any():
             continue
-        values_ds = gdal_array.OpenArray(values)  # reads values in place, no copy
-        values_ds.SetGeoTransform(class_raster.geotransform)
         polygons_ds = mem_driver.CreateDataSource('')
         polygons = polygons_ds.CreateLayer('polygons', None, ogr.wkbPolygon)
         polygons.CreateField(ogr.FieldDefn('value', ogr.OFTInteger))
-        gdal.Polygonize(values_ds.GetRasterBand(1), values_ds.GetRasterBand(1), polygons, 0)
-        values_ds = values = None
+        gt = class_raster.geotransform
+        for row, col, part in connected_windows(values):
+            part_ds = gdal_array.OpenArray(part)  # reads the array in place, no copy
+            part_ds.SetGeoTransform((gt[0] + col * gt[1], gt[1], 0, gt[3] + row * gt[5], 0, gt[5]))
+            gdal.Polygonize(part_ds.GetRasterBand(1), part_ds.GetRasterBand(1), polygons, 0)
+            part_ds = part = None
+        values = None
         for f in polygons:
             geom = f.GetGeometryRef()
             # (1 % tolerance: the area filter afterwards may measure on the ellipsoid)
@@ -374,25 +423,33 @@ def zonal_means(layer, group_field, rasters, feedback=None, block=1024):
                         if change:
                             corrections.append((i, r, c, change))
 
-                    inside = np.flatnonzero(nr)
-                    if inside.size == 0 and not corrections:
+                    if not corrections and not nr.any():
                         continue
-                    nr_inside = nr.ravel()[inside]
                     for name, ds in datasets.items():
                         band = ds.GetRasterBand(1)
                         nodata = band.GetNoDataValue()
                         if name not in data:
                             data[name] = band.ReadAsArray(col, row, cols, rows)
-                        values, numbers = data[name].ravel()[inside], nr_inside
-                        if nodata is not None:
-                            valid = values != nodata
-                            if not valid.all():
-                                values, numbers = values[valid], numbers[valid]
-                        if numbers.size:  # only the range of numbers in this block, not all polygons
-                            first = int(numbers.min())
-                            n = np.bincount(numbers - first)
-                            sums[name][first:first + len(n)] += np.bincount(numbers - first, weights=values)
-                            counts[name][first:first + len(n)] += n
+                    for top in range(0, rows, STRIP_ROWS):  # in strips that fit into the cache of a processor core
+                        strip = nr[top:top + STRIP_ROWS].ravel()
+                        inside = np.flatnonzero(strip)
+                        if inside.size == 0:
+                            continue
+                        nr_inside = strip[inside]
+                        for name, ds in datasets.items():
+                            nodata = ds.GetRasterBand(1).GetNoDataValue()
+                            values, numbers = data[name][top:top + STRIP_ROWS].ravel()[inside], nr_inside
+                            if nodata is not None:
+                                valid = values != nodata
+                                if not valid.all():
+                                    values, numbers = values[valid], numbers[valid]
+                            if numbers.size:  # only the range of numbers in this strip, not all polygons
+                                first = int(numbers.min())
+                                n = np.bincount(numbers - first)
+                                sums[name][first:first + len(n)] += np.bincount(numbers - first, weights=values)
+                                counts[name][first:first + len(n)] += n
+                    for name, ds in datasets.items() if corrections else ():
+                        nodata = ds.GetRasterBand(1).GetNoDataValue()
                         for i, r, c, change in corrections:
                             if nodata is None or data[name][r, c] != nodata:
                                 sums[name][i] += change * float(data[name][r, c])

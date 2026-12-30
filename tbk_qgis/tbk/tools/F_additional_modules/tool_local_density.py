@@ -441,18 +441,20 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         stands_all = QgsProcessingUtils.mapLayerFromString(algoOutput["OUTPUT"], context)
 
         log(f"[{elapsed()}] load DG rasters ...")
+        # without default style: it would calculate statistics, which reads a large part of the rasters
+        no_style = QgsRasterLayer.LayerOptions(False)
         # load dg raster "DG" (Hauptschicht = hs = DG_OS + DG_UEB)
-        dg = QgsRasterLayer(path_dg)
+        dg = QgsRasterLayer(path_dg, "", "gdal", no_style)
 
         res_dg = dg.rasterUnitsPerPixelY()
 
         # load other DG rasters (needed only to determine DGs per zone)
         if calc_all_dg:
-            dg_ks = QgsRasterLayer(path_dg_ks)
-            dg_us = QgsRasterLayer(path_dg_us)
-            dg_ms = QgsRasterLayer(path_dg_ms)
-            dg_os = QgsRasterLayer(path_dg_os)
-            dg_ueb = QgsRasterLayer(path_dg_ueb)
+            dg_ks = QgsRasterLayer(path_dg_ks, "", "gdal", no_style)
+            dg_us = QgsRasterLayer(path_dg_us, "", "gdal", no_style)
+            dg_ms = QgsRasterLayer(path_dg_ms, "", "gdal", no_style)
+            dg_os = QgsRasterLayer(path_dg_os, "", "gdal", no_style)
+            dg_ueb = QgsRasterLayer(path_dg_ueb, "", "gdal", no_style)
 
         # helper functions (start with f_)
 

@@ -356,7 +356,8 @@ def keep_only_specific_fields(layer, fields_to_keep):
 def eliminate_selected_polygons(layer, feedback=None):
     """
     Same as qgis:eliminateselectedpolygons with MODE 2 (largest common boundary) and a memory layer as output, but looks up
-    the selected ids in a set: the original searches a list for every polygon (quadratic run time).
+    the selected ids in a set (the original searches a list for every polygon) and the neighbours in a spatial index
+    (a memory layer in edit mode has none: every request went through all polygons). Both had a quadratic run time.
     """
     result = QgsMemoryProviderUtils.createMemoryLayer("eliminated", layer.fields(), layer.wkbType(), layer.sourceCrs())
     selected = set(layer.selectedFeatureIds())
@@ -364,7 +365,14 @@ def eliminate_selected_polygons(layer, feedback=None):
     for f in layer.getFeatures():
         (to_eliminate if f.id() in selected else others).append(f)
     result.dataProvider().addFeatures(others, QgsFeatureSink.FastInsert)
-    result.startEditing()
+    del others
+
+    geometries, index = {}, QgsSpatialIndex()
+    for f in result.getFeatures(QgsFeatureRequest().setNoAttributes()):
+        if f.hasGeometry():
+            geometries[f.id()] = f.geometry()
+            index.addFeature(f.id(), geometries[f.id()].boundingBox())
+    changed = set()
 
     # repeat as long as polygons could be merged: some only get a neighbour that way
     progress = True
@@ -378,23 +386,28 @@ def eliminate_selected_polygons(layer, feedback=None):
             geom = f.geometry()
             engine = QgsGeometry.createGeometryEngine(geom.constGet())
             engine.prepareGeometry()
-            longest, target_id, target_geom = 0, None, None
-            request = QgsFeatureRequest().setFilterRect(geom.boundingBox()).setNoAttributes()
-            for candidate in result.getFeatures(request):
-                candidate_geom = candidate.geometry()
+            longest, target_id = 0, None
+            # The first one of several neighbours with the same common boundary wins: keep the order of a layer in edit
+            # mode (changed polygons first, then by id). A polygon that grew is in the index several times.
+            for candidate in sorted(set(index.intersects(geom.boundingBox())), key=lambda i: (i not in changed, i)):
+                candidate_geom = geometries[candidate]
                 if engine.intersects(candidate_geom.constGet()):
                     common = geom.intersection(candidate_geom)
                     if common and common.length() > longest:
-                        longest, target_id, target_geom = common.length(), candidate.id(), candidate_geom
+                        longest, target_id = common.length(), candidate
             if target_id is None:
                 remaining.append(f)
-            elif result.changeGeometry(target_id, target_geom.combine(geom)):
-                progress = True
-            else:
+                continue
+            combined = geometries[target_id].combine(geom)
+            if combined.isNull():
                 raise QgsProcessingException(f"Could not replace geometry of feature with id {target_id}")
+            geometries[target_id] = combined
+            index.addFeature(target_id, combined.boundingBox())
+            changed.add(target_id)
+            progress = True
         to_eliminate = remaining
-    if not result.commitChanges():
-        raise QgsProcessingException("Could not commit changes")
+    if changed and not result.dataProvider().changeGeometryValues({i: geometries[i] for i in changed}):
+        raise QgsProcessingException("Could not change the geometries")
     for f in to_eliminate:
         result.dataProvider().addFeature(f, QgsFeatureSink.FastInsert)
     return result

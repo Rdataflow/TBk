@@ -789,7 +789,11 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
                     'region_area_m2': job['region_area_m2'], 'overwrite': overwrite,
                     'final_stand_map': parameters['final_stand_map'], 'dg_dir': dg_dir,
                     'mg_src': params.coniferous_raster, 'ld_parameters': ld_parameters,
-                    'memory_mb': _local_density_memory_mb(job, dg_dir, ld_parameters),
+                    'memory_mb': _worker_memory_mb(
+                        job['region_area_m2'], os.path.join(dg_dir, DG_LAYER_FILES[0]),
+                        LOCAL_DENSITY_MEMORY_BASE_MB,
+                        LOCAL_DENSITY_MEMORY_BYTES_PER_PIXEL_FAST if ld_parameters['fast_buffer_smoothing']
+                        else LOCAL_DENSITY_MEMORY_BYTES_PER_PIXEL),
                 } for job in region_jobs]
                 if n_workers > 1 and len(ld_jobs) > 1:
                     failed = _run_regions_parallel(ld_jobs, {}, n_workers, feedback, wf_log,
@@ -1411,29 +1415,27 @@ def _local_density_window_buffer(ld_parameters):
     return max(radii) + smoothing + 25
 
 
-# peak memory of a local density worker, measured on BL (QGIS 3.44, DG windows of 60-114 megapixels): about
-# 760 MB plus 10 bytes per pixel of the DG window; with a margin
-LOCAL_DENSITY_MEMORY_BASE_MB = 800
-LOCAL_DENSITY_MEMORY_BYTES_PER_PIXEL = 14
+# peak memory of a local density worker: grows with the forest area (pixels of the DG layers inside the region),
+# hardly with the extent of the region. Measured on 10 regions of 3'500-31'800 ha (1.5 m pixels, QGIS master):
+# 950-3070 MB with fast_buffer_smoothing. Without it GEOS buffers the large density polygons as a whole:
+# 1240-5680 MB, more than 6 GB for VD4
+LOCAL_DENSITY_MEMORY_BASE_MB = 1000
+LOCAL_DENSITY_MEMORY_BYTES_PER_PIXEL = 75
+LOCAL_DENSITY_MEMORY_BYTES_PER_PIXEL_FAST = 16
 
 
-def _local_density_memory_mb(job, dg_dir, ld_parameters):
+def _worker_memory_mb(region_area_m2, raster, base_mb, bytes_per_pixel):
     """
-    Estimated peak memory [MB] of the local densities of a region: its DG window is about the extent of the
-    region perimeter plus the window buffer. None if it can not be estimated.
+    Estimated peak memory [MB] of a worker: base_mb plus bytes_per_pixel for the pixels of raster (path) inside
+    the region. None if it can not be estimated.
     """
     try:
-        ds = ogr.Open(job['perimeter'])
-        xmin, xmax, ymin, ymax = ds.GetLayer(0).GetExtent()
+        ds = gdal.Open(raster)
+        gt = ds.GetGeoTransform()
         ds = None
-        dg = gdal.Open(os.path.join(dg_dir, DG_LAYER_FILES[0]))
-        res = abs(dg.GetGeoTransform()[1])
-        dg = None
+        return round(base_mb + bytes_per_pixel * region_area_m2 / abs(gt[1] * gt[5]) / 2 ** 20)
     except Exception:
         return None
-    buffer = _local_density_window_buffer(ld_parameters)
-    pixels = ((xmax - xmin + 2 * buffer) / res) * ((ymax - ymin + 2 * buffer) / res)
-    return round(LOCAL_DENSITY_MEMORY_BASE_MB + LOCAL_DENSITY_MEMORY_BYTES_PER_PIXEL * pixels / 2 ** 20)
 
 
 def _available_memory_mb():

@@ -6,6 +6,7 @@
 GeoTIFF: grid, data type, NoData and all pixels. GeoPackage: fields, attributes and exact geometries of all features.
 Features in another order are reported, but accepted (the row order of the local densities is random in every run).
 Logs, temporary files, VRTs and the QGIS project are ignored. Exit code 1 if anything differs.
+compare_details.py measures how much the stand maps and local densities differ.
 """
 
 import collections

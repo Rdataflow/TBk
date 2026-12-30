@@ -1694,6 +1694,11 @@ def _worker_activity(log_path, heartbeat):
     return size, beat
 
 
+# GDAL block cache of the worker processes [MB]. The default is 5 % of the memory for each process (3.2 GB with 64 GB, which
+# large regions fill up), without being faster. Another value can be set with the environment variable GDAL_CACHEMAX.
+WORKER_GDAL_CACHE_MB = 128
+
+
 def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, wf_log, step_offset):
     """
     Process the regions in up to n_workers parallel worker processes (regionwise_worker.py: headless
@@ -1714,6 +1719,7 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
         os.path.abspath(__file__))))))
     env = os.environ.copy()
     env['PYTHONUNBUFFERED'] = '1'
+    env.setdefault('GDAL_CACHEMAX', str(WORKER_GDAL_CACHE_MB))
     popen_kwargs = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' \
         else {'start_new_session': True}
 

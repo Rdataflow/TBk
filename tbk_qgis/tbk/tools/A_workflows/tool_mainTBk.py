@@ -1632,6 +1632,12 @@ def _worker_python():
     Can be overridden with the environment variable TBK_WORKER_PYTHON.
     """
     candidates = [os.environ.get('TBK_WORKER_PYTHON')]
+    if sys.platform == 'darwin':
+        # QGIS.app has its Python next to the QGIS binary, older ones in bin. Before sys.executable: that can be
+        # Apple's python3 in the PATH, which does not fit the modules of QGIS
+        app_dir = QgsApplication.applicationDirPath()
+        candidates += [os.path.join(app_dir, 'python{}.{}'.format(*sys.version_info[:2])),
+                       os.path.join(app_dir, 'bin', 'python3')]
     if os.path.basename(sys.executable or '').lower().startswith('python'):
         candidates.append(sys.executable)
     candidates += [os.environ.get('PYTHONEXECUTABLE'),
@@ -1776,6 +1782,9 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
     env = os.environ.copy()
     env['PYTHONUNBUFFERED'] = '1'
     env.setdefault('GDAL_CACHEMAX', str(WORKER_GDAL_CACHE_MB))
+    if sys.platform == 'darwin' and '.app/Contents/MacOS/' in python:
+        # the Python in QGIS.app does not find its modules by itself (the worker removes the variable again)
+        env.setdefault('PYTHONHOME', sys.prefix)
     set_threads = 'TBK_THREADS' not in env
     popen_kwargs = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' \
         else {'start_new_session': True}

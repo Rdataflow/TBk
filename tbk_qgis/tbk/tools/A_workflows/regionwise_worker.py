@@ -50,6 +50,9 @@ def _watch_parent(pid):
 
 
 def main(job_file):
+    if sys.platform == 'darwin':
+        os.environ.pop('PYTHONHOME', None)  # only for this Python, not for the one of GRASS
+
     with open(job_file, encoding='utf-8') as f:
         spec = json.load(f)
 

@@ -27,7 +27,8 @@ import logging
 import os
 import processing
 from processing.core.ProcessingConfig import ProcessingConfig
-from qgis.core import QgsVectorLayer, QgsProject, QgsVectorFileWriter, QgsProcessingUtils, QgsWkbTypes, edit
+from qgis.core import (QgsFeatureRequest, QgsFeatureSink, QgsGeometry, QgsMemoryProviderUtils, QgsProcessingException,
+                       QgsProject, QgsSpatialIndex, QgsVectorFileWriter, QgsVectorLayer, QgsWkbTypes, edit)
 from tbk_qgis.tbk.general.tbk_utilities import (delete_shapefile, delete_geopackage, getVectorSaveOptions, delete_fields,
                                                eliminate_selected_polygons)
 
@@ -48,7 +49,7 @@ def clip_to_perimeter(working_root,
 
     # Clip stand and convert to singlepart
     tmp_stands_clipped_path = os.path.join(tmp_output_folder, "stands_clip_tmp.gpkg")
-    clipped = clip_vector_layer(input_to_clip_path, perimeter, context=context, feedback=feedback)
+    clipped = clip_polygons(input_to_clip_path, perimeter, feedback=feedback)
     # context isn't shared in this alg call so that subsequent file deletion of results isn't
     # blocked by QGIS (this OUTPUT is a real file, later delete_shapefile()'d by eliminate_gaps())
     processing.run("native:multiparttosingleparts", {
@@ -59,20 +60,55 @@ def clip_to_perimeter(working_root,
     return {"stands_clipped": tmp_stands_clipped_path}
 
 
-def clip_vector_layer(input: str, overlay: str, output='TEMPORARY_OUTPUT', context=None, feedback=None):
-    result = processing.run("native:clip", {
-        'INPUT': input,
-        'OVERLAY': overlay,
-        'OUTPUT': output
-    }, context=context, feedback=feedback, is_child_algorithm=True)
-    # Resolved into an actual layer object (rather than left as the raw context-scoped reference
-    # string) so callers can safely pass it on to a *different* processing.run() call that doesn't
-    # share our `context` - e.g. because that call's own OUTPUT gets deleted by hand shortly after
-    # and must not be resolved through our long-lived context (see clip_to_perimeter() below). A
-    # materialized layer object resolves correctly regardless of which context (or none) is used
-    # for the next call, whereas the bare reference string only resolves within the context that
-    # created it.
-    return QgsProcessingUtils.mapLayerFromString(result['OUTPUT'], context)
+def clip_polygons(input_path, overlay_path, feedback=None):
+    """
+    Same result as native:clip for polygons. native:clip intersects every polygon at the edge with the whole overlay
+    (run time: polygons at the edge x vertices of the perimeter), here only the nearby parts of the overlay are used.
+    """
+    layer = QgsVectorLayer(input_path, "input", "ogr")
+    overlay_layer = QgsVectorLayer(overlay_path, "overlay", "ogr")
+    for l in (layer, overlay_layer):
+        if not l.isValid():
+            raise QgsProcessingException(f"Invalid layer: {l.source()}")
+    clip_geometries = [f.geometry() for f in overlay_layer.getFeatures(QgsFeatureRequest().setNoAttributes())
+                       if f.hasGeometry()]
+    result = QgsMemoryProviderUtils.createMemoryLayer("clipped", layer.fields(), QgsWkbTypes.multiType(layer.wkbType()),
+                                                      layer.crs())
+    if not clip_geometries:
+        return result
+    overlay = clip_geometries[0] if len(clip_geometries) == 1 else QgsGeometry.unaryUnion(clip_geometries)
+    parts = [g for g in overlay.asGeometryCollection() if g.type() == QgsWkbTypes.PolygonGeometry]
+    index = QgsSpatialIndex()
+    for i, part in enumerate(parts):
+        index.addFeature(i, part.boundingBox())
+    engine = QgsGeometry.createGeometryEngine(overlay.constGet())
+    engine.prepareGeometry()
+
+    features = []
+    for n, f in enumerate(layer.getFeatures(QgsFeatureRequest().setFilterRect(overlay.boundingBox()))):
+        if n % 1000 == 0 and feedback is not None and feedback.isCanceled():
+            break
+        geom = f.geometry()
+        if not f.hasGeometry() or not engine.intersects(geom.constGet()):
+            continue
+        if not engine.contains(geom.constGet()):
+            near = sorted(index.intersects(geom.boundingBox()))
+            clip = parts[near[0]] if len(near) == 1 else QgsGeometry.collectGeometry([parts[i] for i in near])
+            clipped = clip.intersection(geom)
+            if QgsWkbTypes.flatType(clipped.wkbType()) in (QgsWkbTypes.Unknown, QgsWkbTypes.GeometryCollection):
+                clipped = geom.combine(clipped).difference(geom.symDifference(clipped))
+            geom = clipped
+        if geom.isNull():
+            raise QgsProcessingException(f"Clipping feature {f.id()} failed: {geom.lastError()}")
+        if QgsWkbTypes.flatType(geom.wkbType()) == QgsWkbTypes.GeometryCollection:
+            geom.convertGeometryCollectionToSubclass(QgsWkbTypes.PolygonGeometry)
+        if geom.isEmpty() or geom.type() != QgsWkbTypes.PolygonGeometry:
+            continue
+        geom.convertToMultiType()
+        f.setGeometry(geom)
+        features.append(f)
+    result.dataProvider().addFeatures(features, QgsFeatureSink.FastInsert)
+    return result
 
 
 def clip_vhm_to_perimeter(working_root, tmp_output_folder, vhm_input, perimeter, vhm_output_name):

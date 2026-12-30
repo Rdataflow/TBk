@@ -24,7 +24,7 @@ from tbk_qgis.tbk.general.polygon_pixels import NumberedPolygons, PointInPolygon
 ClassRaster = namedtuple('ClassRaster', ['array', 'geotransform'])
 
 
-def density_class_raster(dg_path, den_classes, feedback=None, block_rows=1024):
+def density_class_raster(dg_path, den_classes, feedback=None, block=1024):
     """
     Mean degree of cover in a circular moving window (as GRASS r.neighbors -c: cells with a distance of up to half the
     window size, NoData ignored, NoData stays NoData), classified: bit i of the returned ClassRaster is set where
@@ -57,29 +57,38 @@ def density_class_raster(dg_path, den_classes, feedback=None, block_rows=1024):
         windows.append((half, base, widths, table.ravel()))
     margin = max(half for half, *_ in windows)
 
-    for row in range(0, ysize, block_rows):
+    # Tile by tile (with a margin), tiles without any valid pixel are skipped: often more than half of the extent of a
+    # region has no forest
+    for row in range(0, ysize, block):
         if feedback is not None and feedback.isCanceled():
             return None
-        rows = min(block_rows, ysize - row)
-        first, last = max(0, row - margin), min(ysize, row + rows + margin)
-        data = band.ReadAsArray(0, first, xsize, last - first)
-        valid = data != nodata if nodata is not None else np.ones(data.shape, dtype=bool)
-        if (data[valid] > 1).any():
-            raise QgsProcessingException(f"{dg_path}: only 0, 1 and NoData are expected in a degree of cover raster")
-        classes = out[row:row + rows]  # computed in place
-        for half, base, widths, table in windows:
-            # cumulative sums along the rows, with a margin of empty cells (also above and below the raster)
-            top, bottom = row - half - first, row + rows + half - first
-            cells = np.where(valid, data + np.int32(base), 0)[max(top, 0):bottom].astype(np.int32, copy=False)
-            cells = np.pad(cells, ((max(-top, 0), rows + 2 * half - max(-top, 0) - cells.shape[0]), (half + 1, half)))
-            np.cumsum(cells, axis=1, out=cells)
-            total = np.zeros((rows, xsize), dtype=np.int32)
-            for i, w in enumerate(widths):
-                line = cells[i:i + rows]
-                total += line[:, half + 1 + w:half + 1 + w + xsize]
-                total -= line[:, half - w:half - w + xsize]
-            classes |= table[total]
-        classes[~valid[row - first:row - first + rows]] = 0
+        rows = min(block, ysize - row)
+        for col in range(0, xsize, block):
+            cols = min(block, xsize - col)
+            x0, x1 = max(0, col - margin), min(xsize, col + cols + margin)
+            y0, y1 = max(0, row - margin), min(ysize, row + rows + margin)
+            data = band.ReadAsArray(x0, y0, x1 - x0, y1 - y0)
+            valid = data != nodata if nodata is not None else np.ones(data.shape, dtype=bool)
+            inside = valid[row - y0:row - y0 + rows, col - x0:col - x0 + cols]
+            if not inside.any():
+                continue
+            if (data[valid] > 1).any():
+                raise QgsProcessingException(f"{dg_path}: only 0, 1 and NoData are expected in a degree of cover raster")
+            classes = out[row:row + rows, col:col + cols]  # computed in place
+            # empty cells where the margin lies outside of the raster
+            around = ((margin - (row - y0), margin - (y1 - row - rows)), (margin - (col - x0), margin - (x1 - col - cols)))
+            for half, base, widths, table in windows:
+                # cumulative sums along the rows (width margin + 1 before the first column of the tile)
+                cells = np.pad(np.where(valid, data + np.int32(base), 0).astype(np.int32, copy=False),
+                               (around[0], (around[1][0] + 1, around[1][1])))
+                np.cumsum(cells, axis=1, out=cells)
+                total = np.zeros((rows, cols), dtype=np.int32)
+                for i, w in enumerate(widths):
+                    line = cells[margin - half + i:margin - half + i + rows]
+                    total += line[:, margin + 1 + w:margin + 1 + w + cols]
+                    total -= line[:, margin - w:margin - w + cols]
+                classes |= table[total]
+            classes[~inside] = 0
         if feedback is not None:
             feedback.setProgress(20 * (row + rows) / ysize)
     return ClassRaster(out, ds.GetGeoTransform())
@@ -124,8 +133,10 @@ def polygonize_density_classes(class_raster, den_classes, min_area, crs, feedbac
         if log is not None:
             log(f"polygonize density class(es) {', '.join(den_classes[i]['class'] for i in members)} ...")
         values = np.zeros(bits.shape, dtype=np.uint8)
-        for value, i in enumerate(members, 1):
-            values[(bits >> bits.dtype.type(i)) & 1 == 1] = value
+        for row in range(0, bits.shape[0], 256):  # in blocks: no temporary arrays of the size of the raster
+            part = bits[row:row + 256]
+            for value, i in enumerate(members, 1):
+                values[row:row + 256][(part >> bits.dtype.type(i)) & 1 == 1] = value
         if not values.any():
             continue
         values_ds = gdal_array.OpenArray(values)  # reads values in place, no copy

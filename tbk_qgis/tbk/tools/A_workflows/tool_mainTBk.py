@@ -486,6 +486,9 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
             # parameters for the workers: layer parameters as resolved source paths (JSON file)
             worker_parameters = dict(parameters)
             worker_parameters.update(params.__dict__)
+            for job in region_jobs:
+                job['memory_mb'] = _worker_memory_mb(job['region_area_m2'], params.vhm_150cm,
+                                                     REGION_MEMORY_BASE_MB, REGION_MEMORY_BYTES_PER_PIXEL)
             failed = _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, wf_log,
                                            step_offset=processing_step)
             if failed is None:  # cancelled
@@ -1423,6 +1426,11 @@ LOCAL_DENSITY_MEMORY_BASE_MB = 1000
 LOCAL_DENSITY_MEMORY_BYTES_PER_PIXEL = 75
 LOCAL_DENSITY_MEMORY_BYTES_PER_PIXEL_FAST = 16
 
+# peak memory of a region worker including its GRASS/GDAL processes, measured on the same regions: 630-1610 MB;
+# with a margin
+REGION_MEMORY_BASE_MB = 850
+REGION_MEMORY_BYTES_PER_PIXEL = 6
+
 
 def _worker_memory_mb(region_area_m2, raster, base_mb, bytes_per_pixel):
     """
@@ -1758,7 +1766,7 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
                         if pending[0]['region_name'] not in waiting_for_memory:
                             waiting_for_memory.add(pending[0]['region_name'])
                             wf_log(f"   region {pending[0]['region_name']} waits for memory (needs about "
-                                   f"{pending[0].get('memory_mb')} MB, {memory_budget - reserved:.0f} MB free "
+                                   f"{pending[0].get('memory_mb')} MB, {max(0, memory_budget - reserved):.0f} MB free "
                                    f"for workers)")
                         break
                     job = fitting[0]

@@ -1254,6 +1254,8 @@ def _process_region(job, parameters, context, feedback, log_line):
     parameters_region['stands_clipped_no_gaps'] = parameters_region["output_stand_map_clean"]
     parameters_region['stands_dg'] = os.path.join(region_bk_process_dir, "stands_dg.gpkg")
     parameters_region['dg_layer'] = os.path.join(region_dg_dir, "dg_layer.tif")
+    # the DG layers of a region are only used at its stands (without regions they are a result)
+    parameters_region['dg_skip_empty_areas'] = not whole_perimeter
     parameters_region['stands_dg_nh'] = os.path.join(region_bk_process_dir, "stands_dg_nh.gpkg")
 
     if overwrite or not _step_output_done(parameters_region['stands_dg']):
@@ -1936,7 +1938,7 @@ def _mask_rasters_to_perimeter(files, perimeter_gpkg, nodata, output_type, block
             gdal.GetDriverByName('GTiff').Delete(dst)
         # fast compression: these files are only read once, for the mosaic
         out = gdal.GetDriverByName('GTiff').Create(dst, ds.RasterXSize, ds.RasterYSize, 1, output_type,
-                                                   DG_CREATE_OPTIONS + ['ZLEVEL=1'])
+                                                   DG_CREATE_OPTIONS + ['ZLEVEL=1', 'SPARSE_OK=TRUE'])
         if out is None:
             raise QgsProcessingException(f"Masking {src} to {perimeter_gpkg} failed")
         out.SetGeoTransform(ds.GetGeoTransform())
@@ -1972,13 +1974,18 @@ def _mask_rasters_to_perimeter(files, perimeter_gpkg, nodata, output_type, block
         polygons.SetSpatialFilterRect(0, row, xsize, row + rows)
         gdal.RasterizeLayer(mask, [1], polygons, burn_values=[1])
         outside_perimeter = mask.ReadAsArray() == 0
-        for ds, out in zip(sources, outputs):
-            band = ds.GetRasterBand(1)
-            data = band.ReadAsArray(0, row, xsize, rows)
-            if band.GetNoDataValue() is not None:
-                data[data == band.GetNoDataValue()] = nodata
-            data[outside_perimeter] = nodata
-            out.GetRasterBand(1).WriteArray(data, 0, row)
+        # only the tiles with pixels in the perimeter: the others are not written (NoData)
+        for col in range(0, xsize, block_rows):
+            outside = outside_perimeter[:, col:col + block_rows]
+            if outside.all():
+                continue
+            for ds, out in zip(sources, outputs):
+                band = ds.GetRasterBand(1)
+                data = band.ReadAsArray(col, row, outside.shape[1], rows)
+                if band.GetNoDataValue() is not None:
+                    data[data == band.GetNoDataValue()] = nodata
+                data[outside] = nodata
+                out.GetRasterBand(1).WriteArray(data, col, row)
     outputs.clear()
     polygons = polygons_ds = None
 

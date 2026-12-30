@@ -66,14 +66,19 @@ class NumberedPolygons:
     """
     def __init__(self, layer, field=0):
         """layer: OGR layer with the number in the given field"""
-        self.features, self.index = {}, QgsSpatialIndex()
+        self.features, self.bounds, self.index = {}, {}, QgsSpatialIndex()
         self.definition = layer.GetLayerDefn()
         layer.SetSpatialFilter(None)
         for f in layer:
             x0, x1, y0, y1 = f.GetGeometryRef().GetEnvelope()
             self.features[f.GetField(field)] = f
+            self.bounds[f.GetField(field)] = (x0, x1)
             self.index.addFeature(f.GetField(field), QgsRectangle(x0, y0, x1, y1))
         self.driver = ogr.GetDriverByName('MEM') or ogr.GetDriverByName('Memory')  # name before GDAL 3.11
+
+    def x_ranges(self, rectangle):
+        """[(xmin, xmax)] of the polygons whose bounding boxes touch the rectangle"""
+        return [self.bounds[number] for number in self.index.intersects(rectangle)]
 
     def rasterize(self, geotransform, cols, rows):
         """
